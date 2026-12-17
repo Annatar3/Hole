@@ -85,3 +85,36 @@ test('a damaged ACL stops the agent instead of opening it', async () => {
     removeTempHome(home)
   }
 })
+
+test('--proxy refuses to start without an ACL unless --proxy-open is given', async () => {
+  const home = makeTempHome('hole-hardening-proxy-')
+  try {
+    const out = await runHoleAsync(home, ['up', '--proxy'], { expectCode: 1, timeoutMs: 20000 })
+    assert.match(out, /--proxy needs an ACL/)
+  } finally {
+    removeTempHome(home)
+  }
+})
+
+test('forwards and service arguments with shell or unit syntax are refused', async () => {
+  const home = makeTempHome('hole-hardening-args-')
+  try {
+    for (const forward of ['ssh:22', 'proxy:1080', 'web:99999', 'a b:80', 'web:$(id):80', 'web;id:80']) {
+      await runHoleAsync(home, ['up', '--forward', forward], { expectCode: 1, timeoutMs: 20000 })
+    }
+    const out = await runHoleAsync(home, ['install-service', '--name', 'pc;reboot'], { expectCode: 1, timeoutMs: 20000 })
+    assert.match(out, /Refusing to install/)
+    await runHoleAsync(home, ['add', 'box', 'ab'.repeat(32), '--relay', 'h$(id):1'], { expectCode: 1 })
+  } finally {
+    removeTempHome(home)
+  }
+})
+
+test('invite and share codes carry five words and derive distinct keys', async () => {
+  const { createInviteCode, isInviteCode, codeSeed } = await import('../../lib/invite.js')
+  const code = createInviteCode()
+  assert.match(code, /^([a-z]+-){5}\d{4}$/)
+  assert.equal(isInviteCode(code), true)
+  assert.notDeepEqual(codeSeed('invite', code), codeSeed('share', code))
+  assert.deepEqual(codeSeed('invite', code), codeSeed('invite', code))
+})

@@ -73,6 +73,21 @@ TMP=$(mktemp)
 trap 'rm -f "$TMP"' EXIT
 
 curl -fsSL --progress-bar "$DOWNLOAD_URL" -o "$TMP"
+
+# ── verify ────────────────────────────────────────────────────────────────────
+# Releases publish SHA256SUMS next to the binaries. A binary that does not
+# match its published checksum is never installed.
+
+SUMS=$(curl -fsSL "${DOWNLOAD_URL%/*}/SHA256SUMS") || die "This release has no SHA256SUMS file, so the download cannot be verified. Install hole 0.6.0 or newer."
+WANT=$(printf '%s\n' "$SUMS" | awk -v f="$ASSET" '$2 == f || $2 == "*" f { print $1 }' | head -1)
+if command -v sha256sum >/dev/null 2>&1; then
+  GOT=$(sha256sum "$TMP" | cut -d' ' -f1)
+else
+  GOT=$(shasum -a 256 "$TMP" | cut -d' ' -f1)
+fi
+[ -n "$WANT" ] && [ "$WANT" = "$GOT" ] || die "Checksum mismatch for $ASSET (expected ${WANT:-none}, got $GOT). Nothing was installed."
+say "Checksum : ok"
+
 chmod +x "$TMP"
 
 # ── install ───────────────────────────────────────────────────────────────────

@@ -40,9 +40,9 @@ test('hole share + hole receive transfers a file through a local relay', { timeo
     const shareOutput = await waitForOutput(sender, /Share code:/, { timeoutMs: 20000 })
 
     // Extract share code from output
-    const code = shareOutput.match(/Share code:\s+([a-z]+-[a-z]+-[a-z]+-\d{4})/)?.[1]
+    const code = shareOutput.match(/Share code:\s+((?:[a-z]+-){5}\d{4})/)?.[1]
     assert.ok(code, `Expected a share code in output, got:\n${shareOutput}`)
-    assert.match(code, /^[a-z]+-[a-z]+-[a-z]+-\d{4}$/)
+    assert.match(code, /^(?:[a-z]+-){5}\d{4}$/)
 
     // Receive the file
     const recvOutput = await runHoleAsync(
@@ -91,7 +91,7 @@ test('hole share transfers a binary file with exact byte-for-byte match', { time
 
     sender = spawnHole(['share', srcFile, '--relay', relayAddr, '--ttl', '30'], { home: senderHome })
     const shareOutput = await waitForOutput(sender, /Share code:/, { timeoutMs: 20000 })
-    const code = shareOutput.match(/Share code:\s+([a-z]+-[a-z]+-[a-z]+-\d{4})/)?.[1]
+    const code = shareOutput.match(/Share code:\s+((?:[a-z]+-){5}\d{4})/)?.[1]
     assert.ok(code)
 
     await runHoleAsync(

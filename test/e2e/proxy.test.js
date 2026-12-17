@@ -103,7 +103,7 @@ test('local relay + hole up --proxy + hole proxy relays a SOCKS5 CONNECT over Hy
 
     // --proxy-allow-lan is required here because the test target is 127.0.0.1;
     // real deployments should leave it off unless the exit node's LAN is trusted.
-    up = spawnHole(['up', '--name', 'ci-exit', '--proxy', '--proxy-allow-lan', '--relay', relayAddr], { home: serverHome })
+    up = spawnHole(['up', '--name', 'ci-exit', '--proxy', '--proxy-open', '--proxy-allow-lan', '--relay', relayAddr], { home: serverHome })
     const upOutput = await waitForOutput(up, /Waiting for connections/, { timeoutMs: 30000 })
     const keys = [...upOutput.matchAll(/key:\s+([0-9a-f]{64})/gi)].map(m => m[1])
     const proxyKey = keys[keys.length - 1]
@@ -162,7 +162,7 @@ test('hole up --proxy refuses to dial private addresses unless --proxy-allow-lan
     relay = spawnHole(['relay', '--host', '127.0.0.1', '--port', String(relayPort)], { home: relayHome })
     await waitForOutput(relay, /Relay ready/, { timeoutMs: 20000 })
 
-    up = spawnHole(['up', '--name', 'ci-exit-guarded', '--proxy', '--relay', relayAddr], { home: serverHome })
+    up = spawnHole(['up', '--name', 'ci-exit-guarded', '--proxy', '--proxy-open', '--relay', relayAddr], { home: serverHome })
     const upOutput = await waitForOutput(up, /Waiting for connections/, { timeoutMs: 30000 })
     const keys = [...upOutput.matchAll(/key:\s+([0-9a-f]{64})/gi)].map(m => m[1])
     const proxyKey = keys[keys.length - 1]
@@ -215,7 +215,7 @@ test('proxy exit ignores a CONNECT header whose port is not a plain port number'
     relay = spawnHole(['relay', '--host', '127.0.0.1', '--port', String(relayPort)], { home: relayHome })
     await waitForOutput(relay, /Relay ready/, { timeoutMs: 20000 })
 
-    up = spawnHole(['up', '--name', 'ci-guard', '--proxy', '--relay', relayAddr], { home: serverHome })
+    up = spawnHole(['up', '--name', 'ci-guard', '--proxy', '--proxy-open', '--relay', relayAddr], { home: serverHome })
     const upOutput = await waitForOutput(up, /Waiting for connections/, { timeoutMs: 30000 })
     const proxyKey = [...upOutput.matchAll(/key:\s+([0-9a-f]{64})/gi)].map(m => m[1]).pop()
 

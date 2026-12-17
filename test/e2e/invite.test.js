@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { codeSeed } from '../../lib/invite.js'
 import assert from 'node:assert/strict'
 import crypto from 'crypto'
 import DHT from 'hyperdht'
@@ -12,10 +13,8 @@ import {
   waitForOutput
 } from '../helpers.js'
 
-// Mirrors lib/invite.js: sha256('hole-invite:v1:' + code) → DHT.keyPair(seed).
 function inviteKeyForCode (code) {
-  const seed = crypto.createHash('sha256').update('hole-invite:v1:').update(code).digest()
-  return DHT.keyPair(seed).publicKey
+  return DHT.keyPair(codeSeed('invite', code)).publicKey
 }
 
 test('hole invite + hole accept pairs a device through a local relay', { timeout: 90000 }, async () => {
@@ -35,9 +34,9 @@ test('hole invite + hole accept pairs a device through a local relay', { timeout
     invite = spawnHole(['invite', '--name', 'invited-pc', '--relay', relayAddr, '--user', 'alice', '--ttl', '30'], {
       home: inviteHome
     })
-    const inviteOutput = await waitForOutput(invite, /Invite code:\s+[a-z]+-[a-z]+-[a-z]+-\d{4}/, { timeoutMs: 30000 })
-    const code = inviteOutput.match(/Invite code:\s+([a-z]+-[a-z]+-[a-z]+-\d{4})/)?.[1]
-    assert.match(code, /^[a-z]+-[a-z]+-[a-z]+-\d{4}$/)
+    const inviteOutput = await waitForOutput(invite, /Invite code:\s+(?:[a-z]+-){5}\d{4}/, { timeoutMs: 30000 })
+    const code = inviteOutput.match(/Invite code:\s+((?:[a-z]+-){5}\d{4})/)?.[1]
+    assert.match(code, /^(?:[a-z]+-){5}\d{4}$/)
 
     const acceptOutput = await runHoleAsync(acceptHome, ['accept', code, '--relay', relayAddr], { timeoutMs: 30000 })
     assert.match(acceptOutput, /Added "invited-pc" from invite/)
@@ -69,8 +68,8 @@ test('hole invite does not crash when a peer connects to the invite key and rese
     await waitForOutput(relay, /Relay ready/, { timeoutMs: 20000 })
 
     invite = spawnHole(['invite', '--name', 'invited-pc', '--relay', relayAddr, '--ttl', '60'], { home: inviteHome })
-    const inviteOutput = await waitForOutput(invite, /Invite code:\s+[a-z]+-[a-z]+-[a-z]+-\d{4}/, { timeoutMs: 30000 })
-    const code = inviteOutput.match(/Invite code:\s+([a-z]+-[a-z]+-[a-z]+-\d{4})/)?.[1]
+    const inviteOutput = await waitForOutput(invite, /Invite code:\s+(?:[a-z]+-){5}\d{4}/, { timeoutMs: 30000 })
+    const code = inviteOutput.match(/Invite code:\s+((?:[a-z]+-){5}\d{4})/)?.[1]
 
     // Connect to the invite key and reset on open — this used to kill the invite
     // process with an unhandled 'error' event (Node exits 1 + prints a stack).

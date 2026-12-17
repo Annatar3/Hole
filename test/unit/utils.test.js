@@ -37,7 +37,7 @@ test('normalizeRelayAddress accepts host:port and normalizes numeric port', () =
 test('normalizeRelayAddress rejects malformed relay values', () => {
   assert.throws(() => normalizeRelayAddress('relay.example.com'), /host:port/)
   assert.throws(() => normalizeRelayAddress('relay.example.com:http'), /port/)
-  assert.throws(() => normalizeRelayAddress('relay example:49737'), /spaces/)
+  assert.throws(() => normalizeRelayAddress('relay example:49737'), /hostname or IPv4/)
   assert.throws(() => normalizeRelayAddress('relay.example.com:70000'), /1 to 65535/)
   assert.throws(() => normalizeRelayAddress(true), /host:port/)
 })
@@ -49,17 +49,18 @@ test('normalizePort accepts valid TCP/UDP port numbers only', () => {
   assert.throws(() => normalizePort('abc'), /1 to 65535/)
 })
 
-test('invite codes are three-word tokens with ~37 bits of entropy', () => {
+test('invite codes are five-word tokens with ~53 bits of entropy', () => {
   const code = createInviteCode()
-  assert.match(code, /^[a-z]+-[a-z]+-[a-z]+-\d{4}$/)
+  assert.match(code, /^([a-z]+-){5}\d{4}$/)
   assert.equal(isInviteCode(code), true)
   assert.equal(isInviteCode('not-a-code'), false)
-  assert.equal(isInviteCode('blue-river-4821'), false, 'old two-word format must not be accepted')
+  assert.equal(isInviteCode('blue-river-cedar-4821'), false, 'old three-word format must not be accepted')
+  assert.equal(isInviteCode(42), false)
 
   // Verify all generated words come from the 256-word list and the digit block is valid
   const parts = code.split('-')
-  assert.equal(parts.length, 4)
-  assert.match(parts[3], /^\d{4}$/)
+  assert.equal(parts.length, 6)
+  assert.match(parts[5], /^\d{4}$/)
 })
 
 test('isPrivateAddress flags loopback/RFC1918/link-local, allows public IPs', () => {

@@ -10,7 +10,13 @@ hole ssh/tunnel ──[HyperDHT]── hole up
 hole ssh/tunnel ──[relay]──── hole up
 ```
 
-**New in 0.5.0:** [`hole proxy`](#reach-any-service-on-a-remote-network--hole-proxy) — a local SOCKS5 tunnel that reaches any service on a remote network (`hole up --proxy` on the far side). Plus sturdier connections (more transient hole-punch errors are retried, with exponential backoff + jitter) and hardening fixes so a peer that resets mid-handshake can't crash `hole up` / `hole invite`.
+**New in 0.6.0:** [`hole expose`](#public-urls-hole-gateway--hole-expose) gives a local port a public HTTPS URL through your own `hole gateway`, like a VS Code dev tunnel. This release is also a security release. Read the upgrade notes before updating:
+
+- Invite and share codes are longer (`blue-river-cedar-moss-tide-4821`). Both machines must run 0.6.0 to pair or share.
+- `hole up --proxy` refuses to start without an ACL. Add your client with `hole acl add`, or pass `--proxy-open`.
+- `ssh` now pins each device's host key to its Hole key. The first connection after the upgrade records it again.
+- `hole receive` never overwrites an existing file.
+- The dashboard page needs its token. Open the URL that `hole dashboard` prints.
 
 **Upgrading from 0.3.x (0.4+):** Prefer `hole up` / `hole tunnel` (`agent` / `client` remain as aliases). Re-run `hole install-service --name …` so your unit runs `hole up` instead of `hole agent`.
 
@@ -95,13 +101,13 @@ On the machine you want to reach:
 
 ```bash
 hole invite --name my-server
-# Invite code: blue-river-cedar-4821
+# Invite code: blue-river-cedar-moss-tide-4821
 ```
 
 On your laptop:
 
 ```bash
-hole accept blue-river-cedar-4821
+hole accept blue-river-cedar-moss-tide-4821
 hole ssh my-server
 ```
 
@@ -111,7 +117,7 @@ sides:
 
 ```bash
 hole invite --name my-server --relay <vps-ip>:49737
-hole accept blue-river-cedar-4821 --relay <vps-ip>:49737
+hole accept blue-river-cedar-moss-tide-4821 --relay <vps-ip>:49737
 ```
 
 ### Send a file without any setup — hole share
@@ -122,14 +128,14 @@ On the sender:
 
 ```bash
 hole share report.pdf
-# Share code: amber-stone-cedar-7823
+# Share code: amber-stone-cedar-fern-dusk-7823
 # Waiting for one receiver...
 ```
 
 On the receiver:
 
 ```bash
-hole receive amber-stone-cedar-7823
+hole receive amber-stone-cedar-fern-dusk-7823
 # → Saved to report.pdf
 ```
 
@@ -137,13 +143,13 @@ The code is one-shot: after one successful download the sender exits. The file i
 
 ```bash
 hole share report.pdf --relay <vps-ip>:49737
-hole receive amber-stone-cedar-7823 --relay <vps-ip>:49737
+hole receive amber-stone-cedar-fern-dusk-7823 --relay <vps-ip>:49737
 ```
 
 Save to a specific path with `--out`:
 
 ```bash
-hole receive amber-stone-cedar-7823 --out ~/Downloads/report.pdf
+hole receive amber-stone-cedar-fern-dusk-7823 --out ~/Downloads/report.pdf
 ```
 
 ### Reach any service on a remote network — hole proxy
@@ -157,6 +163,7 @@ LAN — resolved on demand. Think of it as a jump host without any SSH config.
 On the remote machine (the one with access to the services you want):
 
 ```bash
+hole acl add laptop <key printed by `hole key` on your laptop>
 hole up --name my-net --proxy
 ```
 
@@ -188,9 +195,10 @@ adversary doing active protocol analysis.
   private/loopback/link-local addresses (RFC1918, `127.0.0.0/8`,
   `169.254.0.0/16`, `fc00::/7`, `fe80::/10`) so an untrusted client can't pivot
   into the network. Add `--proxy-allow-lan` on `hole up` to allow them.
-- An open ACL means **anyone who has the proxy service key can route traffic
-  through this machine**. `hole up --proxy` warns loudly if the ACL is empty;
-  restrict it with `hole acl add <name> <key>` before exposing a real exit.
+- With no ACL, anyone who has the proxy service key could route traffic
+  through this machine, so `hole up --proxy` refuses to start until you add
+  your client with `hole acl add <name> <key>` (its key is `hole key` on the
+  client). `--proxy-open` overrides this.
 - Only `CONNECT`-style TCP proxying is supported (no UDP ASSOCIATE, no BIND) —
   enough for HTTP(S), most TCP services, and `curl`/browser/proxychains clients.
 
@@ -429,7 +437,7 @@ If `doctor` passes and `ping` returns a latency, everything is working. If `ping
 
 | Command | What it does |
 |---|---|
-| `hole up [--name N] [--relay host:port] [--forward svc:port] [--proxy] [--proxy-allow-lan]` | Announce this machine's services on HyperDHT |
+| `hole up [--name N] [--relay host:port] [--forward svc:port] [--proxy] [--proxy-allow-lan] [--proxy-open]` | Announce this machine's services on HyperDHT |
 | `hole ssh <device> [user] [-- extra-ssh-args]` | Open an interactive SSH session |
 | `hole exec <device> <user> -- <cmd>` | Run a command, capture output, exit |
 | `hole copy <src> <dest> [user]` | Copy files (`device:/path` for remote side) |

@@ -30,7 +30,28 @@ Write-Host ""
 
 # Download
 if (-not (Test-Path $InstDir)) { New-Item -ItemType Directory -Path $InstDir | Out-Null }
-Invoke-WebRequest -Uri $DownloadUrl -OutFile $BinPath
+$TmpPath = "$BinPath.download"
+Invoke-WebRequest -Uri $DownloadUrl -OutFile $TmpPath
+
+# Releases publish SHA256SUMS next to the binaries. A binary that does not
+# match its published checksum is never installed.
+$SumsUrl = ($Release.assets | Where-Object { $_.name -eq 'SHA256SUMS' } | Select-Object -First 1).browser_download_url
+if (-not $SumsUrl) {
+    Remove-Item $TmpPath -Force
+    Write-Error "This release has no SHA256SUMS file, so the download cannot be verified. Install hole 0.6.0 or newer."
+    exit 1
+}
+$Sums = (Invoke-WebRequest -Uri $SumsUrl -UseBasicParsing).Content
+if ($Sums -is [byte[]]) { $Sums = [Text.Encoding]::UTF8.GetString($Sums) }
+$Want = ($Sums -split "`n" | Where-Object { $_ -match "\s\*?$([regex]::Escape($Asset))\s*$" } | Select-Object -First 1) -replace '\s.*$', ''
+$Got  = (Get-FileHash -Path $TmpPath -Algorithm SHA256).Hash.ToLower()
+if (-not $Want -or $Want.ToLower() -ne $Got) {
+    Remove-Item $TmpPath -Force
+    Write-Error "Checksum mismatch for $Asset (expected '$Want', got '$Got'). Nothing was installed."
+    exit 1
+}
+Write-Host "  Checksum : ok"
+Move-Item -Path $TmpPath -Destination $BinPath -Force
 
 Write-Host "OK  Installed to $BinPath"
 Write-Host ""

@@ -1,3 +1,5 @@
+# TEST IMAGE ONLY. It has a fixed password and an open ACL. Never run it on a
+# network you care about.
 FROM debian:bookworm-slim
 
 RUN apt-get update && \

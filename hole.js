@@ -63,6 +63,7 @@ Options for up:
   --forward <svc:port>         Add a named forward, e.g. --forward rdp:3389
   --proxy                      Announce a SOCKS5 exit service (for hole proxy)
   --proxy-allow-lan            Allow the proxy to dial private/LAN addresses (default: refused)
+  --proxy-open                 Run --proxy without an ACL (default: refused, anyone with the key could use it)
 
 Options for ssh:
   --user    <name>             SSH username (default: current OS user)
@@ -192,7 +193,7 @@ Examples:
 
   # Pair without copying a 64-character key:
   hole invite --name my-pc                 # on the remote machine
-  hole accept blue-river-4821              # on your laptop
+  hole accept blue-river-cedar-moss-tide-4821             # on your laptop
 
   # Lock down who can connect:
   hole acl add laptop <my-laptop-public-key>
@@ -221,16 +222,12 @@ function parseForwards (rawForwards) {
   if (!rawForwards) return []
   const list = Array.isArray(rawForwards) ? rawForwards : [rawForwards]
   return list.map(raw => {
-    const parts = raw.split(':')
-    if (parts.length === 2) {
-      // name:port
-      return { name: parts[0], host: '127.0.0.1', port: parseInt(parts[1], 10) }
-    }
-    if (parts.length === 3) {
-      // name:host:port
-      return { name: parts[0], host: parts[1], port: parseInt(parts[2], 10) }
-    }
-    die(`Invalid --forward value "${raw}". Use: name:port or name:host:port`)
+    const m = /^([A-Za-z0-9][A-Za-z0-9._-]{0,31}):(?:([A-Za-z0-9.-]{1,253}):)?(\d{1,5})$/.exec(String(raw))
+    if (!m) die(`Invalid --forward value "${raw}". Use: name:port or name:host:port`)
+    const [, name, host = '127.0.0.1', port] = m
+    // ssh and proxy have their own keys. A forward with either name would shadow them.
+    if (name === 'ssh' || name === 'proxy') die(`--forward name "${name}" is reserved`)
+    return { name, host, port: portOrDie(port, `--forward ${name} port`) }
   })
 }
 
@@ -335,7 +332,8 @@ async function main () {
         sshHost:  process.env.SSH_HOST ?? '127.0.0.1',
         sshPort:  portOrDie(flags.port ?? process.env.SSH_PORT ?? '22', '--port'),
         proxy:         flags.proxy === true,
-        proxyAllowLan: flags['proxy-allow-lan'] === true
+        proxyAllowLan: flags['proxy-allow-lan'] === true,
+        proxyOpen:     flags['proxy-open'] === true
       })
       break
     }
