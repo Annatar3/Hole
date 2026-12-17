@@ -203,6 +203,25 @@ adversary doing active protocol analysis.
 - Only `CONNECT`-style TCP proxying is supported (no UDP ASSOCIATE, no BIND) —
   enough for HTTP(S), most TCP services, and `curl`/browser/proxychains clients.
 
+### Use plain ssh, scp, rsync, git and VS Code
+
+`hole ssh-config --install` teaches OpenSSH to reach every registered device as `<name>.hole`. After that you don't need hole's own wrappers:
+
+```bash
+hole ssh-config --install        # once
+
+ssh my-server.hole
+scp report.pdf my-server.hole:/tmp/
+rsync -a ./site/ my-server.hole:/var/www/
+git clone my-server.hole:repos/project.git
+```
+
+VS Code Remote-SSH, JetBrains Gateway, Ansible and anything else that reads `~/.ssh/config` work the same way: use `my-server.hole` as the host.
+
+The command writes one marked section at the top of `~/.ssh/config` and leaves the rest of the file alone. Run it without `--install` to print the section instead. It is in the source tree now and ships in the release after 0.6.0; it is tested on Linux only.
+
+Each registered device gets its own `Host <name>.hole` block with its saved user and identity file. Its SSH host key is pinned to its Hole key, so a device that starts answering with a different host key is refused. Only registered names work: there is no `*.hole` wildcard, so a hostname from an untrusted source (a git submodule URL, for example) never reaches a shell. Once installed, the section follows your device list: `hole add`, `hole accept` and `hole remove` update it. Under the hood ssh runs `hole connect <name>`, which carries one tunnel over stdin and stdout.
+
 ### Share a port with a friend: hole expose + hole open
 
 No server, no account, nothing public. On your machine:
@@ -471,6 +490,7 @@ If `doctor` passes and `ping` returns a latency, everything is working. If `ping
 | `hole tunnel <device> [service] [--port N]` | Expose a TCP service locally |
 | `hole proxy <device> [--port N] [--relay host:port]` | Local SOCKS5 proxy reaching any service on a remote network |
 | `hole expose <port> [--p2p] [--gateway G] [--token T] [--auth user:pass] [--rewrite-host]` | Share a local port by one-time code, or by public URL through a gateway |
+| `hole ssh-config [--install]` | Print or install SSH config so plain `ssh`/`scp`/`git` reach `<name>.hole` |
 | `hole open <code> [--port N]` | Open a port shared with `hole expose` on a local port |
 | `hole gateway --domain D [--port N] [--bind IP] [--tls-cert C --tls-key K] [--trust-proxy] [--token T \| --open]` | Run the public HTTP edge for `hole expose` |
 | `hole relay --host <ip> [--port N]` | Run a relay server |

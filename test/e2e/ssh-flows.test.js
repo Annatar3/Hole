@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'child_process'
+import { spawn, spawnSync } from 'child_process'
 import fs from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
@@ -303,6 +303,106 @@ test('hole copy uploads through DHT + OpenSSH SFTP', { skip: !hasOpensshClient()
     ], { timeoutMs: 30000 })
 
     assert.equal(uploaded.get(REMOTE_UPLOAD)?.toString(), body)
+  } finally {
+    await stopProcess(up)
+    await stopProcess(relay)
+    if (mini) await mini.close()
+    removeTempHome(serverHome)
+    removeTempHome(clientHome)
+    removeTempHome(relayHome)
+  }
+})
+
+function runTool (bin, args, env) {
+  return new Promise((resolve) => {
+    const child = spawn(bin, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    child.stdout.on('data', (d) => { out += d })
+    child.stderr.on('data', (d) => { out += d })
+    const timer = setTimeout(() => child.kill('SIGKILL'), 90000)
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, out }) })
+  })
+}
+
+test('plain ssh and scp reach <name>.hole through hole ssh-config', { skip: !hasOpensshClient(), timeout: 240000 }, async () => {
+  const serverHome = makeTempHome('hole-e2e-pc-srv-')
+  const clientHome = makeTempHome('hole-e2e-pc-cli-')
+  const relayHome = makeTempHome('hole-e2e-pc-relay-')
+  const keys = generateSshKeyMaterial()
+  const identity = writeIdentity(clientHome, keys.clientPrivate)
+
+  const remotePath = `/tmp/hole-proxycommand-${process.pid}.bin`
+  const uploaded = new Map()
+
+  let mini
+  let relay
+  let up
+
+  try {
+    mini = await startMiniSshd({ hostPrivate: keys.hostPrivate, allowedPubKey: keys.allowedPubKey, username: SSH_USER, uploadPath: remotePath, uploaded })
+    const relayPort = await freePort()
+    const relayAddr = `127.0.0.1:${relayPort}`
+    relay = spawnHole(['relay', '--host', '127.0.0.1', '--port', String(relayPort)], { home: relayHome })
+    await waitForOutput(relay, /Relay ready/, { timeoutMs: 20000 })
+
+    up = spawnHole(['up', '--name', 'ci-pc', '--port', String(mini.port), '--relay', relayAddr], { home: serverHome })
+    const upOut = await waitForOutput(up, /Waiting for connections/, { timeoutMs: 35000 })
+    const masterKey = upOut.match(/key:\s+([0-9a-f]{64})/i)?.[1]
+
+    await runHoleAsync(clientHome, ['add', 'ci-pc', masterKey, '--relay', relayAddr, '--user', SSH_USER, '--identity', identity])
+    await runHoleAsync(clientHome, ['ssh-config', '--install'])
+    const config = path.join(clientHome, '.ssh', 'config')
+    assert.equal(fs.statSync(config).mode & 0o777, 0o600)
+
+    // OpenSSH finds its files through the passwd entry, not $HOME, so the
+    // test names the config and known_hosts. $HOME still reaches the
+    // ProxyCommand, which is how hole finds the client's registry.
+    const env = { ...process.env, HOME: clientHome }
+    const knownHosts = path.join(clientHome, 'known_hosts')
+    const common = ['-F', config, '-o', `UserKnownHostsFile=${knownHosts}`, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes']
+
+    const marker = `hole-proxycommand-${Date.now()}`
+    const viaSsh = await runTool('ssh', [...common, 'ci-pc.hole', 'echo', marker], env)
+    assert.equal(viaSsh.code, 0, viaSsh.out)
+    assert.match(viaSsh.out, new RegExp(marker))
+    assert.match(fs.readFileSync(knownHosts, 'utf8'), new RegExp(`^hole-${masterKey} `, 'm'), 'host key is filed under the device key')
+
+    const local = path.join(clientHome, 'upload.bin')
+    fs.writeFileSync(local, Buffer.alloc(200 * 1024, 7))
+    const viaScp = await runTool('scp', ['-O', ...common, local, `ci-pc.hole:${remotePath}`], env)
+    assert.equal(viaScp.code, 0, viaScp.out)
+    assert.equal(uploaded.get(remotePath)?.equals(fs.readFileSync(local)), true, 'the uploaded bytes arrive intact')
+
+    // The user's own top-of-file options must still apply to every host.
+    fs.writeFileSync(config, 'ServerAliveInterval 77\n' + fs.readFileSync(config, 'utf8').replace(/^[\s\S]*# <<< hole <<<\n/, ''))
+    await runHoleAsync(clientHome, ['ssh-config', '--install'])
+    // Once installed, the section follows the registry with no second command.
+    await runHoleAsync(clientHome, ['add', 'later', 'cd'.repeat(32)])
+    assert.match(fs.readFileSync(config, 'utf8'), /^Host later\.hole$/m)
+    await runHoleAsync(clientHome, ['remove', 'later'])
+    assert.doesNotMatch(fs.readFileSync(config, 'utf8'), /later\.hole/)
+    const other = await runTool('ssh', ['-G', '-F', config, 'example.com'], env)
+    assert.match(other.out, /^serveraliveinterval 77$/m)
+    assert.doesNotMatch(other.out, /^proxycommand /m)
+    const ours = await runTool('ssh', ['-G', '-F', config, 'ci-pc.hole'], env)
+    assert.match(ours.out, /^proxycommand .* connect ci-pc$/m)
+    assert.match(ours.out, /^serveraliveinterval 77$/m)
+
+    // A .hole name that is not a registered device gets no ProxyCommand at all.
+    const unknown = await runTool('ssh', ['-G', '-F', config, 'nobody`id`.hole'], env)
+    assert.doesNotMatch(unknown.out, /^proxycommand /m)
+
+    // stdout belongs to the SSH stream: a failed connect must leave it empty.
+    const dead = await new Promise((resolve) => {
+      const child = spawn(process.execPath, ['hole.js', 'connect', 'ef'.repeat(32), '--relay', relayAddr], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (d) => { stdout += d })
+      child.stderr.on('data', (d) => { stderr += d })
+      const timer = setTimeout(() => child.kill('SIGKILL'), 20000)
+      child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }) })
+    })
+    assert.equal(dead.stdout, '', 'nothing but the tunnel may be written to stdout')
   } finally {
     await stopProcess(up)
     await stopProcess(relay)

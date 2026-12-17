@@ -29,6 +29,7 @@ Usage:
   hole copy <src> <dest>       Copy files to/from a remote host via scp
   hole ping <target>           Check if a remote service is reachable (DHT latency)
   hole tunnel <target> [svc]   Open a local port to a remote service
+  hole ssh-config              Print (or --install) SSH config so plain ssh/scp/git reach <name>.hole
   hole proxy <target>          Local SOCKS5 proxy that reaches any service on a remote network
   hole expose <port>           Share a local port: a one-time code, or a public URL with a gateway
   hole open <code>             Open a port shared with \`hole expose\` on a local port
@@ -104,6 +105,9 @@ Options for tunnel:
   --port    <n>                Local proxy port (default: 2222)
   --relay   <host:port>        Use a custom relay node
 
+Options for ssh-config:
+  --install                    Write it into ~/.ssh/config (kept up to date from then on)
+
 Options for proxy:
   --port    <n>                Local SOCKS5 port (default: 1080)
   --relay   <host:port>        Use a custom relay node
@@ -176,6 +180,11 @@ Examples:
   hole ping my-server                      # check if it's up
   hole key                                 # show this machine's Hole public key
   hole services my-server                  # inspect registered service keys
+
+  # Use plain ssh, scp, rsync, git or VS Code Remote-SSH:
+  hole ssh-config --install                # once
+  ssh alice@my-server.hole
+  rsync -a ./site/ my-server.hole:/var/www/
 
   # Multiple services on one host:
   hole up --name my-pc --forward rdp:3389 --forward web:3000
@@ -457,6 +466,38 @@ async function main () {
       break
     }
 
+    // ── connect (ssh ProxyCommand; internal, not listed in help) ───────────
+    case 'connect': {
+      if (!positional[0]) die('Usage: hole connect <name|key> [--service svc] [--relay host:port]')
+      // ssh passes the host as typed: my-pc.hole
+      const target  = positional[0].replace(/\.hole$/i, '')
+      const devices = loadRegistry()
+      const dev     = /^[0-9a-f]{64}$/i.test(target) ? null : devices[target]
+      const { connect } = await import('./lib/client.js')
+      await connect({
+        target,
+        service: stringFlag('service'),
+        relay:   relayOrNull(flags.relay ?? dev?.relay ?? null, flags.relay ? '--relay' : 'registered relay')
+      })
+      break
+    }
+
+    // ── ssh-config ─────────────────────────────────────────────────────────
+    case 'ssh-config': {
+      const { renderSshConfig, installSshConfig } = await import('./lib/sshconfig.js')
+      const devices = loadRegistry()
+      if (flags.install) {
+        const file = installSshConfig(devices)
+        const names = Object.keys(devices)
+        console.log(`Updated ${file}`)
+        console.log(names.length ? `Try: ssh ${names[0]}.hole` : 'No devices yet. Add one, then run this again.')
+      } else {
+        process.stdout.write(renderSshConfig(devices))
+        console.error('\nTo write this into ~/.ssh/config: hole ssh-config --install')
+      }
+      break
+    }
+
     // ── proxy ──────────────────────────────────────────────────────────────
     case 'proxy': {
       const target = positional[0]
@@ -656,7 +697,7 @@ _hole_completion() {
   COMPREPLY=()
   cur="\${COMP_WORDS[COMP_CWORD]}"
   prev="\${COMP_WORDS[COMP_CWORD-1]}"
-  opts="up ssh exec copy ping tunnel proxy expose open gateway relay invite accept share receive install-service uninstall-service list add remove status key whoami services audit dashboard acl doctor help completion"
+  opts="up ssh exec copy ping tunnel ssh-config proxy expose open gateway relay invite accept share receive install-service uninstall-service list add remove status key whoami services audit dashboard acl doctor help completion"
 
   case "\${prev}" in
     ssh|exec|copy|ping|tunnel|proxy|client|services|remove|add)
