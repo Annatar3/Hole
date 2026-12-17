@@ -333,3 +333,49 @@ test('hole gateway + hole expose serve a local web server at a public URL', { ti
     for (const home of [relayHome, gatewayHome, exposeHome, strayHome]) removeTempHome(home)
   }
 })
+
+test('hole expose with no gateway shares a port by code, and hole open reaches it', { timeout: 120000 }, async () => {
+  const relayHome  = makeTempHome('hole-e2e-open-relay-')
+  const exposeHome = makeTempHome('hole-e2e-open-src-')
+  const openHome   = makeTempHome('hole-e2e-open-dst-')
+  const procs = []
+  let web
+
+  try {
+    web = await startOrigin()
+    const relayPort = await freePort()
+    const relayAddr = `127.0.0.1:${relayPort}`
+    const relay = spawnHole(['relay', '--host', '127.0.0.1', '--port', String(relayPort)], { home: relayHome })
+    procs.push(relay)
+    await waitForOutput(relay, /Relay ready/, { timeoutMs: 20000 })
+
+    const expose = spawnHole(['expose', String(web.port), '--relay', relayAddr], { home: exposeHome })
+    procs.push(expose)
+    const out = await waitForOutput(expose, /Press Ctrl\+C to stop/, { timeoutMs: 45000 })
+    const code = out.match(/Share code:\s+((?:[a-z]+-){5}\d{4})/)?.[1]
+    assert.ok(code, `expose must print a share code:\n${out}`)
+
+    const openAt = async (shareCode) => {
+      const port = await freePort()
+      const child = spawnHole(['open', shareCode, '--port', String(port), '--relay', relayAddr], { home: openHome })
+      procs.push(child)
+      await waitForOutput(child, new RegExp(`http://127\\.0\\.0\\.1:${port}`), { timeoutMs: 45000 })
+      return port
+    }
+
+    const port = await openAt(code)
+    // The first connection can race the exposer's DHT announce.
+    const res = await pollRequest(port, 'localhost', '/shared', (r) => r.status === 200, 40000)
+    assert.equal(res.status, 200, String(res.body))
+    assert.equal(String(res.body), 'hello from origin /shared')
+
+    const wrong = code.replace(/\d{4}$/, (d) => String((Number(d) + 1) % 10000).padStart(4, '0'))
+    const deadPort = await openAt(wrong)
+    await assert.rejects(request(deadPort, 'localhost', { path: '/nope' }))
+    assert.equal(web.seen.has('/nope'), false)
+  } finally {
+    for (const child of procs.reverse()) await stopProcess(child)
+    await stopOrigin(web)
+    for (const home of [relayHome, exposeHome, openHome]) removeTempHome(home)
+  }
+})

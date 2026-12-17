@@ -93,3 +93,56 @@ test('local relay + hole up + hole tunnel forwards bytes through a local TCP ser
     removeTempHome(relayHome)
   }
 })
+
+test('an ACL admits the listed client key and refuses any other', { timeout: 120000 }, async () => {
+  const serverHome   = makeTempHome('hole-e2e-acl-server-')
+  const allowedHome  = makeTempHome('hole-e2e-acl-allowed-')
+  const strangerHome = makeTempHome('hole-e2e-acl-stranger-')
+  const relayHome    = makeTempHome('hole-e2e-acl-relay-')
+  let echoServer
+  let relay
+  let up
+
+  try {
+    const echo = await startEchoServer()
+    echoServer = echo.server
+    const relayPort = await freePort()
+    const relayAddr = `127.0.0.1:${relayPort}`
+
+    relay = spawnHole(['relay', '--host', '127.0.0.1', '--port', String(relayPort)], { home: relayHome })
+    await waitForOutput(relay, /Relay ready/, { timeoutMs: 20000 })
+
+    const allowedKey = (await runHoleAsync(allowedHome, ['key', '--raw'])).trim()
+    await runHoleAsync(serverHome, ['acl', 'add', 'laptop', allowedKey])
+
+    up = spawnHole(['up', '--name', 'ci-acl', '--port', String(echo.port), '--relay', relayAddr], { home: serverHome })
+    const upOutput = await waitForOutput(up, /Waiting for connections/, { timeoutMs: 30000 })
+    const key = upOutput.match(/key:\s+([0-9a-f]{64})/i)?.[1]
+
+    for (const home of [allowedHome, strangerHome]) {
+      await runHoleAsync(home, ['add', 'ci-acl', key, '--relay', relayAddr])
+    }
+    assert.match(await runHoleAsync(allowedHome, ['ping', 'ci-acl', '--count', '1'], { timeoutMs: 90000 }), /status=UP/)
+
+    const reached = async (home) => {
+      const port = await freePort()
+      const tunnel = spawnHole(['tunnel', 'ci-acl', '--port', String(port)], { home })
+      try {
+        await waitForOutput(tunnel, new RegExp(`Proxy\\s+:\\s+127\\.0\\.0\\.1:${port}`), { timeoutMs: 30000 })
+        return await Promise.race([
+          sendAndReceive(port, 'acl-check').then((r) => r === 'acl-check', () => false),
+          new Promise((resolve) => setTimeout(() => resolve(false), 15000))
+        ])
+      } finally {
+        await stopProcess(tunnel)
+      }
+    }
+    assert.equal(await reached(allowedHome), true, 'the listed key must get through')
+    assert.equal(await reached(strangerHome), false, 'an unlisted key must not')
+  } finally {
+    await stopProcess(up)
+    await stopProcess(relay)
+    await new Promise((resolve) => echoServer?.close(resolve) ?? resolve())
+    for (const home of [serverHome, allowedHome, strangerHome, relayHome]) removeTempHome(home)
+  }
+})

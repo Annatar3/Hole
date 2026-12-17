@@ -60,7 +60,9 @@ test('CLI smoke uses isolated HOME and validates core commands', () => {
     assert.match(noCode, /Usage: hole receive/)
 
     assert.match(runHole(home, ['expose'], { expectCode: 1 }), /Usage: hole expose/)
-    assert.match(runHole(home, ['expose', '3000'], { expectCode: 1 }), /No gateway configured/)
+    assert.match(runHole(home, ['expose', '3000', '--auth', 'a:b'], { expectCode: 1 }), /apply to public URLs through a gateway/)
+    assert.match(runHole(home, ['open'], { expectCode: 1 }), /Usage: hole open/)
+    assert.match(runHole(home, ['open', 'not-a-code'], { expectCode: 1 }), /Share code must look like/)
     assert.match(runHole(home, ['expose', '3000', '--gateway', 'x.com', '--auth', 'nopass'], { expectCode: 1 }), /--auth must be user:pass/)
     assert.match(runHole(home, ['gateway'], { expectCode: 1 }), /Usage: hole gateway/)
     assert.match(runHole(home, ['gateway', '--domain', 'not a domain'], { expectCode: 1 }), /Invalid domain/)

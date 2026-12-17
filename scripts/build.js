@@ -44,11 +44,11 @@ run(
 // ---------------------------------------------------------------------------
 console.log('\n=== Step 2: @yao-pkg/pkg binaries ===')
 const targets = [
-  'node18-linux-x64',
-  'node18-linux-arm64',
-  'node18-win-x64',
-  'node18-macos-x64',
-  'node18-macos-arm64'
+  'node22-linux-x64',
+  'node22-linux-arm64',
+  'node22-win-x64',
+  'node22-macos-x64',
+  'node22-macos-arm64'
 ].join(',')
 
 // pkg emits arch-qualified names (e.g. hole-linux-x64); older pkg used hole-linux → rename below keeps CI compatible.

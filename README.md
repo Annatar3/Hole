@@ -10,12 +10,13 @@ hole ssh/tunnel ──[HyperDHT]── hole up
 hole ssh/tunnel ──[relay]──── hole up
 ```
 
-**New in 0.6.0:** [`hole expose`](#public-urls-hole-gateway--hole-expose) gives a local port a public HTTPS URL through your own `hole gateway`, like a VS Code dev tunnel. This release is also a security release. Read the upgrade notes before updating:
+**New in 0.6.0:** [`hole expose`](#share-a-port-with-a-friend-hole-expose--hole-open) shares a local port with one command: a one-time code your friend opens with `hole open`, or a public HTTPS URL through [your own `hole gateway`](#public-urls-hole-gateway--hole-expose). ACLs now work per service (`hole acl add friend <key> --service web`). This release is also a security release. Read the upgrade notes before updating:
 
 - Invite and share codes are longer (`blue-river-cedar-moss-tide-4821`). Both machines must run 0.6.0 to pair or share.
 - `hole up --proxy` refuses to start without an ACL. Add your client with `hole acl add`, or pass `--proxy-open`.
 - `ssh` now pins each device's host key to its Hole key. The first connection after the upgrade records it again.
 - `hole receive` never overwrites an existing file.
+- Clients now identify themselves with the machine key (`hole key`). Earlier versions sent a random key, so an ACL entry never matched. If you relied on an ACL, it now does what it says.
 - The dashboard page needs its token. Open the URL that `hole dashboard` prints.
 
 **Upgrading from 0.3.x (0.4+):** Prefer `hole up` / `hole tunnel` (`agent` / `client` remain as aliases). Re-run `hole install-service --name …` so your unit runs `hole up` instead of `hole agent`.
@@ -31,7 +32,7 @@ hole ssh/tunnel ──[relay]──── hole up
 | `hole copy` | `scp`-style file transfer over P2P |
 | `hole tunnel` | Expose any TCP service (RDP, HTTP, DB…) locally |
 | `hole proxy` | Local SOCKS5 proxy that reaches any service on a remote network |
-| `hole expose` | Public HTTPS URL for a local web server, through your own `hole gateway` |
+| `hole expose` / `hole open` | Share a local port with a one-time code, or get a public HTTPS URL through your own `hole gateway` |
 | `hole gateway` | Self-hosted public edge for `hole expose` (run on a VPS) |
 | `hole share` | Send a file to anyone with a short one-time code — no pre-registration |
 | `hole key` | Show this machine's Hole public key for pairing/ACL setup |
@@ -201,6 +202,24 @@ adversary doing active protocol analysis.
   client). `--proxy-open` overrides this.
 - Only `CONNECT`-style TCP proxying is supported (no UDP ASSOCIATE, no BIND) —
   enough for HTTP(S), most TCP services, and `curl`/browser/proxychains clients.
+
+### Share a port with a friend: hole expose + hole open
+
+No server, no account, nothing public. On your machine:
+
+```bash
+hole expose 3000
+# Share code: cedar-blue-oak-fern-dusk-7823
+```
+
+On your friend's machine:
+
+```bash
+hole open cedar-blue-oak-fern-dusk-7823
+# http://127.0.0.1:8080
+```
+
+The connection goes directly between the two machines over HyperDHT, so it carries any TCP service, not only HTTP. The code is created fresh on every run and stops working when you press Ctrl+C. Anyone who has the code can reach the port while it runs, so send it over a channel you trust.
 
 ### Public URLs: hole gateway + hole expose
 
@@ -389,7 +408,15 @@ hole acl list
 hole acl remove laptop
 ```
 
-An empty ACL means open mode — any key is accepted.
+The client's key is what `hole key` prints on the client machine. Every hole client identifies itself with that key when it connects.
+
+Limit a key to some services with `--service` (repeatable). A friend can then reach your web forward but not SSH:
+
+```bash
+hole acl add friend <their-key> --service web
+```
+
+Changes apply to new connections without restarting `hole up`. An empty ACL means open mode: any key is accepted, except for `--proxy`, which then refuses everyone unless started with `--proxy-open`.
 
 ---
 
@@ -443,7 +470,8 @@ If `doctor` passes and `ping` returns a latency, everything is working. If `ping
 | `hole copy <src> <dest> [user]` | Copy files (`device:/path` for remote side) |
 | `hole tunnel <device> [service] [--port N]` | Expose a TCP service locally |
 | `hole proxy <device> [--port N] [--relay host:port]` | Local SOCKS5 proxy reaching any service on a remote network |
-| `hole expose <port> [--gateway G] [--token T] [--auth user:pass] [--rewrite-host]` | Give a local port a public URL through a gateway |
+| `hole expose <port> [--p2p] [--gateway G] [--token T] [--auth user:pass] [--rewrite-host]` | Share a local port by one-time code, or by public URL through a gateway |
+| `hole open <code> [--port N]` | Open a port shared with `hole expose` on a local port |
 | `hole gateway --domain D [--port N] [--bind IP] [--tls-cert C --tls-key K] [--trust-proxy] [--token T \| --open]` | Run the public HTTP edge for `hole expose` |
 | `hole relay --host <ip> [--port N]` | Run a relay server |
 | `hole invite [--name N] [--relay R]` | Create a short-lived pairing invite |

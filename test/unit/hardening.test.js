@@ -118,3 +118,32 @@ test('invite and share codes carry five words and derive distinct keys', async (
   assert.notDeepEqual(codeSeed('invite', code), codeSeed('share', code))
   assert.deepEqual(codeSeed('invite', code), codeSeed('invite', code))
 })
+
+test('aclCheck matches a key per service and keeps the proxy closed when empty', async () => {
+  const { aclCheck } = await import('../../lib/acl.js')
+  const laptop = Buffer.alloc(32, 1)
+  const friend = Buffer.alloc(32, 2)
+  const acl = { laptop: laptop.toString('hex'), friend: { key: friend.toString('hex').toUpperCase(), services: ['web'] } }
+
+  assert.equal(aclCheck(acl, laptop, 'ssh'), true)
+  assert.equal(aclCheck(acl, laptop, 'web'), true)
+  assert.equal(aclCheck(acl, friend, 'web'), true)
+  assert.equal(aclCheck(acl, friend, 'ssh'), false)
+  assert.equal(aclCheck(acl, Buffer.alloc(32, 3), 'web'), false)
+  assert.equal(aclCheck(acl, null, 'web'), false)
+  assert.equal(aclCheck({}, friend, 'ssh'), true)
+  assert.equal(aclCheck({}, friend, 'proxy', { closedWhenEmpty: true }), false)
+})
+
+test('hole acl add --service stores a service-limited entry', async () => {
+  const home = makeTempHome('hole-hardening-acl-svc-')
+  const key = 'cd'.repeat(32)
+  try {
+    await runHoleAsync(home, ['acl', 'add', 'friend', key, '--service', 'web', '--service', 'db'])
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, '.hole', 'acl.json'), 'utf8')), { friend: { key, services: ['web', 'db'] } })
+    assert.match(await runHoleAsync(home, ['acl', 'list']), /web, db/)
+    await runHoleAsync(home, ['acl', 'add', 'x', key, '--service', 'a b'], { expectCode: 1 })
+  } finally {
+    removeTempHome(home)
+  }
+})

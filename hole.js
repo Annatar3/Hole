@@ -30,7 +30,8 @@ Usage:
   hole ping <target>           Check if a remote service is reachable (DHT latency)
   hole tunnel <target> [svc]   Open a local port to a remote service
   hole proxy <target>          Local SOCKS5 proxy that reaches any service on a remote network
-  hole expose <port>           Give a local port a public URL through a hole gateway
+  hole expose <port>           Share a local port: a one-time code, or a public URL with a gateway
+  hole open <code>             Open a port shared with \`hole expose\` on a local port
   hole gateway --domain <d>    Run the public HTTP edge for hole expose (on a VPS)
   hole relay --host <ip>       Start a relay node (for CGNAT / mobile hotspot)
   hole invite                  Create a short-lived pairing invite
@@ -51,7 +52,7 @@ Usage:
   hole dashboard               Open the web fleet dashboard (localhost:4321)
 
   hole acl list                List allowed client keys (empty = all allowed)
-  hole acl add <name> <key>    Allow a specific client key to connect
+  hole acl add <name> <key>    Allow a client key (--service <svc> limits it to that service, repeatable)
   hole acl remove <name>       Remove a client key from the ACL
 
   hole doctor                  Run network diagnostics (TCP, UDP, HyperDHT)
@@ -108,12 +109,17 @@ Options for proxy:
   --relay   <host:port>        Use a custom relay node
 
 Options for expose:
+  --p2p                        Share by one-time code even when a gateway is configured
   --gateway <domain|url>       Gateway domain, or an http(s)://host:port origin (saved for next time)
   --token   <token>            Gateway registration token (saved for next time)
   --auth    <user:pass>        Require HTTP basic auth on the public URL
   --rewrite-host               Send Host: localhost:<port> (for dev servers that check Host)
   --host    <ip>               Local address to forward to (default: 127.0.0.1)
   --relay   <host:port>        Use a custom relay node (default: the gateway's relay)
+
+Options for open:
+  --port    <n>                Local port (default: first free from 8080)
+  --relay   <host:port>        Use a custom relay node
 
 Options for gateway:
   --domain  <domain>           Wildcard domain; tunnels get <id>-<port>.<domain>
@@ -180,7 +186,11 @@ Examples:
   hole up --name my-net --proxy          # on the machine with access
   hole proxy my-net                      # locally: 127.0.0.1:1080
 
-  # Public URL for a local web server (like VS Code dev tunnels or ngrok):
+  # Share a local port with a friend, no server needed:
+  hole expose 3000                         # prints a one-time share code
+  hole open cedar-blue-oak-fern-dusk-7823  # on their machine: http://127.0.0.1:8080
+
+  # Public URL for a local web server (needs your own gateway):
   hole gateway --domain t.example.com      # once, on a VPS behind a wildcard cert
   hole expose 3000 --gateway t.example.com --token <token>
                                            # prints https://<id>-3000.t.example.com
@@ -475,7 +485,20 @@ async function main () {
         token:       stringFlag('token'),
         auth,
         rewriteHost: flags['rewrite-host'] === true,
+        p2p:         flags.p2p === true,
         relay:       relayOrNull(flags.relay)
+      })
+      break
+    }
+
+    // ── open ───────────────────────────────────────────────────────────────
+    case 'open': {
+      if (!positional[0]) die('Usage: hole open <share-code> [--port 8080] [--relay host:port]')
+      const { open } = await import('./lib/client.js')
+      await open({
+        code:  positional[0],
+        port:  portOrDie(flags.port ?? '8080', '--port'),
+        relay: relayOrNull(flags.relay)
       })
       break
     }
@@ -633,7 +656,7 @@ _hole_completion() {
   COMPREPLY=()
   cur="\${COMP_WORDS[COMP_CWORD]}"
   prev="\${COMP_WORDS[COMP_CWORD-1]}"
-  opts="up ssh exec copy ping tunnel proxy expose gateway relay invite accept share receive install-service uninstall-service list add remove status key whoami services audit dashboard acl doctor help completion"
+  opts="up ssh exec copy ping tunnel proxy expose open gateway relay invite accept share receive install-service uninstall-service list add remove status key whoami services audit dashboard acl doctor help completion"
 
   case "\${prev}" in
     ssh|exec|copy|ping|tunnel|proxy|client|services|remove|add)
@@ -750,8 +773,9 @@ complete -F _hole_completion hole
         } else {
           console.log(`\n${'NAME'.padEnd(20)} KEY`)
           console.log('─'.repeat(70))
-          for (const [name, key] of entries) {
-            console.log(`${name.padEnd(20)} ${key}`)
+          for (const [name, entry] of entries) {
+            const { key, services } = typeof entry === 'string' ? { key: entry } : entry
+            console.log(`${name.padEnd(20)} ${key}  ${services ? services.join(', ') : 'all services'}`)
           }
           console.log('')
         }
@@ -761,8 +785,9 @@ complete -F _hole_completion hole
       if (sub === 'add') {
         const [, name, key] = positional
         if (!name || !key) die('Usage: hole acl add <name> <64-char-key>')
-        aclAdd(name, key)
-        console.log(`ACL: added "${name}" → ${key.slice(0, 16)}...`)
+        const services = flags.service === undefined ? [] : [].concat(flags.service).map(String)
+        aclAdd(name, key, services)
+        console.log(`ACL: added "${name}" → ${key.slice(0, 16)}... (${services.length ? services.join(', ') : 'all services'})`)
         break
       }
 
