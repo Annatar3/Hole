@@ -1,0 +1,61 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'fs'
+import path from 'path'
+import { parseArgs, isPrivateAddress, assertSshUser, assertDeviceName } from '../../lib/utils.js'
+import { safeFilename } from '../../lib/share.js'
+import { makeTempHome, removeTempHome, runHoleAsync } from '../helpers.js'
+
+test('isPrivateAddress covers every spelling of a private address', () => {
+  for (const ip of [
+    '127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '0.0.0.0', '100.64.0.1',
+    '::1', '0:0:0:0:0:0:0:1', '::', '::ffff:127.0.0.1', '::ffff:7f00:1', '::ffff:a00:1',
+    'fe80::1', 'febf::1', 'fc00::1', 'fd12::1', '64:ff9b::7f00:1', '2002:7f00:1::', '', 'localhost', null
+  ]) assert.equal(isPrivateAddress(ip), true, String(ip))
+  for (const ip of ['1.1.1.1', '100.63.255.255', '172.32.0.1', '2606:4700:4700::1111', '::ffff:1.1.1.1']) {
+    assert.equal(isPrivateAddress(ip), false, ip)
+  }
+})
+
+test('SSH users and device names cannot be options, paths or prototype keys', () => {
+  for (const user of ['alice', 'deploy_1', 'a.b-c', 'user@corp', 'CORP\\bob', 'svc$']) assert.equal(assertSshUser(user), user)
+  for (const user of ['-oProxyCommand=id', '', 'a b', 'a;b', 'a\nb', undefined, 'x'.repeat(200)]) {
+    assert.throws(() => assertSshUser(user), /Invalid SSH user/, String(user))
+  }
+  for (const name of ['my-server', 'pc.lan', 'A1_b']) assert.equal(assertDeviceName(name), name)
+  for (const name of ['__proto__', '-x', '../x', 'a/b', 'a b', '', 'x'.repeat(65)]) {
+    assert.throws(() => assertDeviceName(name), /Device name/, name)
+  }
+})
+
+test('parseArgs leaves everything after -- to the remote command', () => {
+  assert.deepEqual(parseArgs(['srv', '--relay', 'h:1', '--', '-oProxyCommand=id', '--user', 'x']), {
+    flags: { relay: 'h:1' },
+    positional: ['srv']
+  })
+})
+
+test('safeFilename keeps only a plain file name', () => {
+  assert.equal(safeFilename('report.pdf'), 'report.pdf')
+  assert.equal(safeFilename('../../.ssh/authorized_keys'), 'authorized_keys')
+  assert.equal(safeFilename('/etc/passwd'), 'passwd')
+  assert.equal(safeFilename('..\\..\\evil.bat'), 'evil.bat')
+  for (const bad of ['..', '.', '', 'dir/', 'a\nb', 42, undefined, 'x'.repeat(300)]) assert.equal(safeFilename(bad), null, String(bad))
+})
+
+test('registry refuses hostile names and users, and state files are private', async () => {
+  const home = makeTempHome('hole-hardening-')
+  const key = 'ab'.repeat(32)
+  try {
+    await runHoleAsync(home, ['add', 'box', key, '--user', 'alice'])
+    for (const args of [['add', '__proto__', key], ['add', 'box2', key, '--user', '-oProxyCommand=id'], ['acl', 'add', '__proto__', key]]) {
+      await runHoleAsync(home, args, { expectCode: 1 })
+    }
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(home, '.hole', 'devices.json'), 'utf8'))), ['box'])
+    assert.equal(fs.statSync(path.join(home, '.hole')).mode & 0o777, 0o700)
+    assert.equal(fs.statSync(path.join(home, '.hole', 'devices.json')).mode & 0o777, 0o600)
+    await runHoleAsync(home, ['ssh', 'constructor'], { expectCode: 1 })
+  } finally {
+    removeTempHome(home)
+  }
+})

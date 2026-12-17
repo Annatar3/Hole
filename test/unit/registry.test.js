@@ -37,7 +37,7 @@ test('registry stores devices under isolated HOME and preserves metadata on upda
     assert.deepEqual(listDevices().box.metrics, { cpu: 1 })
 
     assert.equal(removeDevice('box'), true)
-    assert.deepEqual(listDevices(), {})
+    assert.deepEqual(Object.keys(listDevices()), [])
 
     assert.equal(fs.existsSync(path.join(home, '.hole', 'devices.json')), true)
   } finally {
