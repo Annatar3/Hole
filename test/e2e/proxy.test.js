@@ -404,7 +404,10 @@ test('hole up --proxy pairs a device by code, and hole vpn browses through it wi
     // even when the origin keeps the connection alive. Otherwise a browser
     // could reuse it and hand this origin a request meant for another site.
     let hostileSaw = ''
+    const hostileSockets = new Set()
+    let probe
     const hostile = net.createServer((sock) => {
+      hostileSockets.add(sock)
       sock.on('error', () => {})
       sock.on('data', (d) => {
         hostileSaw += d
@@ -414,7 +417,7 @@ test('hole up --proxy pairs a device by code, and hole vpn browses through it wi
     await new Promise((resolve) => hostile.listen(0, '127.0.0.1', resolve))
     try {
       const hp = hostile.address().port
-      const sock = net.connect(port1, '127.0.0.1')
+      const sock = probe = net.connect(port1, '127.0.0.1')
       sock.on('error', () => {})
       let answer = ''
       sock.on('data', (d) => { answer += d })
@@ -429,7 +432,8 @@ test('hole up --proxy pairs a device by code, and hole vpn browses through it wi
       assert.match(hostileSaw, /^POST \/first HTTP\/1\.1\r\n[\s\S]*\r\n\r\nbody$/)
       assert.doesNotMatch(hostileSaw, /second|secret/)
     } finally {
-      hostile.closeAllConnections?.()
+      probe?.destroy()
+      for (const sock of hostileSockets) sock.destroy()
       await new Promise((resolve) => hostile.close(resolve))
     }
 
