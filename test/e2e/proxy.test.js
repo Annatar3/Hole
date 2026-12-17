@@ -5,6 +5,7 @@ import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
 import DHT from 'hyperdht'
+import { codeSeed } from '../../lib/invite.js'
 import {
   freePort,
   makeTempHome,
@@ -359,6 +360,28 @@ test('hole up --proxy pairs a device by code, and hole vpn browses through it wi
     await waitForOutput(stranger, /Press Ctrl\+C to stop/, { timeoutMs: 30000 })
     assert.equal((await proxyGet(strangerPort, `http://127.0.0.1:${originPort}/stranger`)).status, 502)
 
+    // The key the code derives is visible to DHT nodes, so reaching it must
+    // not be enough: without proof of the code itself the exit sends nothing,
+    // grants nothing, and the code stays usable.
+    const snoop = new DHT({ bootstrap: [relayAddr] })
+    try {
+      const inviteKey = DHT.keyPair(codeSeed('invite', code)).publicKey
+      for (const firstBytes of [null, JSON.stringify({ proof: 'ab'.repeat(32) }) + '\n']) {
+        const conn = snoop.connect(inviteKey)
+        conn.on('error', () => {})
+        let got = ''
+        conn.on('data', (d) => { got += d })
+        await new Promise((resolve, reject) => { conn.once('open', resolve); conn.once('error', reject) })
+        if (firstBytes) conn.write(firstBytes)
+        await Promise.race([new Promise((resolve) => conn.once('close', resolve)), new Promise((resolve) => setTimeout(resolve, firstBytes ? 5000 : 1500))])
+        conn.destroy()
+        assert.equal(got, '', 'a peer without the code learns nothing about the exit')
+      }
+    } finally {
+      await snoop.destroy()
+    }
+    assert.equal(fs.existsSync(path.join(exitHome, '.hole', 'acl.json')), false)
+
     const port1 = await freePort()
     const vpn = await startVpn([code, '--relay', relayAddr], port1)
     assert.match(vpn.output, /Your system proxy now points here/)
@@ -376,6 +399,39 @@ test('hole up --proxy pairs a device by code, and hole vpn browses through it wi
     assert.equal(plain.body, `origin saw GET /plain?x=1 host=127.0.0.1:${originPort} proxy=none`)
     const tunneled = await proxyConnectGet(port1, '127.0.0.1', originPort, '/tunneled')
     assert.match(tunneled.body, /origin saw GET \/tunneled/)
+
+    // A tunnel opened for one plain-HTTP request carries that request only,
+    // even when the origin keeps the connection alive. Otherwise a browser
+    // could reuse it and hand this origin a request meant for another site.
+    let hostileSaw = ''
+    const hostile = net.createServer((sock) => {
+      sock.on('error', () => {})
+      sock.on('data', (d) => {
+        hostileSaw += d
+        sock.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok')
+      })
+    })
+    await new Promise((resolve) => hostile.listen(0, '127.0.0.1', resolve))
+    try {
+      const hp = hostile.address().port
+      const sock = net.connect(port1, '127.0.0.1')
+      sock.on('error', () => {})
+      let answer = ''
+      sock.on('data', (d) => { answer += d })
+      const closed = new Promise((resolve) => sock.once('close', resolve))
+      sock.write(`POST http://127.0.0.1:${hp}/first HTTP/1.1\r\nHost: 127.0.0.1:${hp}\r\nContent-Length: 4\r\n\r\nbody`)
+      for (let i = 0; i < 100 && !answer.includes('ok'); i++) await new Promise((resolve) => setTimeout(resolve, 100))
+      assert.match(answer, /200 OK[\s\S]*ok$/)
+      sock.write(`GET http://other.example/second HTTP/1.1\r\nHost: other.example\r\nCookie: secret=1\r\n\r\n`)
+      await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 5000))])
+      assert.equal(sock.destroyed, true, 'the connection is closed, not reused')
+      sock.destroy()
+      assert.match(hostileSaw, /^POST \/first HTTP\/1\.1\r\n[\s\S]*\r\n\r\nbody$/)
+      assert.doesNotMatch(hostileSaw, /second|secret/)
+    } finally {
+      hostile.closeAllConnections?.()
+      await new Promise((resolve) => hostile.close(resolve))
+    }
 
     // The stranger is still refused after someone else paired.
     assert.equal((await proxyGet(strangerPort, `http://127.0.0.1:${originPort}/stranger2`)).status, 502)
@@ -409,6 +465,13 @@ test('hole up --proxy pairs a device by code, and hole vpn browses through it wi
     assert.match(await runHoleAsync(clientHome, ['vpn', 'off'], { extraEnv: gs.env }), /System proxy restored/)
     assert.equal(settings(), 'none corp.example 3128  ')
     assert.match(await runHoleAsync(clientHome, ['vpn', 'off'], { extraEnv: gs.env }), /Nothing to restore/)
+
+    // `hole vpn off` also stops a running one, which restores on its way out.
+    const fifth = await startVpn([], await freePort())
+    assert.match(await runHoleAsync(clientHome, ['vpn', 'off'], { extraEnv: gs.env }), /System proxy restored/)
+    await exited(fifth)
+    assert.match(fifth.output, /System proxy restored/)
+    assert.equal(settings(), 'none corp.example 3128  ')
   } finally {
     for (const child of procs.reverse()) await stopProcess(child)
     await new Promise((resolve) => origin?.close(resolve) ?? resolve())

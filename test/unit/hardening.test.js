@@ -123,6 +123,13 @@ test('parseProxyRequest reads CONNECT and plain HTTP proxy requests', async () =
     assert.throws(() => parseProxyRequest(Buffer.from(`${bad}\r\n\r\n`)), bad)
   }
   assert.throws(() => parseProxyRequest(Buffer.alloc(17 * 1024, 65)))
+
+  const post = (headers) => parseProxyRequest(Buffer.from(`POST http://example.com/ HTTP/1.1\r\n${headers}\r\n\r\n`))
+  assert.equal(plain.bodyLength, 0)
+  assert.equal(post('Content-Length: 12').bodyLength, 12)
+  for (const framing of ['Transfer-Encoding: chunked', 'Content-Length: 1\r\nContent-Length: 2', 'Content-Length: -1', 'Content-Length: 1, 2', 'X-A: b\r\n folded']) {
+    assert.throws(() => post(framing), framing)
+  }
 })
 
 test('forwards and service arguments with shell or unit syntax are refused', async () => {

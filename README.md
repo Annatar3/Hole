@@ -14,6 +14,11 @@ hole ssh/tunnel ──[relay]──── hole up
 
 - Invite and share codes are longer (`blue-river-cedar-moss-tide-4821`). Both machines must run 0.6.0 to pair or share.
 - `hole up --proxy` lets nobody through until a device is paired or listed (`hole vpn <code>`, `hole acl add`), unless you pass `--proxy-open`.
+
+Coming after 0.6.0 (in the source tree, not in the 0.6.0 binaries): `hole vpn` and `hole ssh-config`. Two things change with them:
+
+- `hole invite` / `hole accept` need the same version on both sides. The accepting side now proves it knows the code, and the inviting side lets it browse through that machine while `hole up --proxy` runs there.
+- An ACL entry that grants only `proxy` no longer closes SSH and the forwards to everyone else. If you relied on that, list a device for SSH too (`hole acl add <name> <key>`). `hole up` prints at startup whether SSH and the forwards are open.
 - `ssh` now pins each device's host key to its Hole key. The first connection after the upgrade records it again.
 - `hole receive` never overwrites an existing file.
 - Clients now identify themselves with the machine key (`hole key`). Earlier versions sent a random key, so an ACL entry never matched. If you relied on an ACL, it now does what it says.
@@ -180,8 +185,10 @@ What it does and does not do:
 - **On GNOME (Linux) it sets the system proxy for you** and puts your previous settings back when you stop. On other systems it prints the proxy address to enter in your system or browser settings; setting it automatically there is not implemented yet.
 - **It covers apps that follow the system proxy**: browsers and most desktop apps. It is not a full VPN. Terminal tools, UDP traffic, and WebRTC calls (which can reveal your real address to a site) do not go through it.
 - **Host names are looked up at the exit**, not on your machine, for anything using the HTTP/HTTPS proxy setting.
+- **Addresses in your desktop's proxy ignore list go direct**, as they did before. By default that is only this machine itself.
 - **If the exit drops, traffic stops.** Nothing falls back to your own connection while `hole vpn` runs. After a crash or a hard kill the system proxy still points at the dead port; run `hole vpn off` (or `hole vpn` again) to restore your settings.
 - **The exit owner is the one the internet sees.** Everything you do appears to come from their address. Only pair devices you trust, and only use an exit whose owner has agreed.
+- **The pairing code alone is the secret.** Send it over a channel you trust. Someone who merely sees the network traffic cannot use it: the other side has to prove it knows the code.
 - **Pairing grants browsing only.** The paired device can use the exit and nothing else on that machine. It shows up in `hole acl list` as `paired-…`; `hole acl remove` revokes it.
 - **This is not built to defeat network censorship.** Hole's traffic is plain HyperDHT over UDP and is easy for a filtering system to recognise and block.
 
