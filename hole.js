@@ -30,6 +30,8 @@ Usage:
   hole ping <target>           Check if a remote service is reachable (DHT latency)
   hole tunnel <target> [svc]   Open a local port to a remote service
   hole proxy <target>          Local SOCKS5 proxy that reaches any service on a remote network
+  hole expose <port>           Give a local port a public URL through a hole gateway
+  hole gateway --domain <d>    Run the public HTTP edge for hole expose (on a VPS)
   hole relay --host <ip>       Start a relay node (for CGNAT / mobile hotspot)
   hole invite                  Create a short-lived pairing invite
   hole accept <code>           Accept a pairing invite and add the device
@@ -104,6 +106,25 @@ Options for proxy:
   --port    <n>                Local SOCKS5 port (default: 1080)
   --relay   <host:port>        Use a custom relay node
 
+Options for expose:
+  --gateway <domain|url>       Gateway domain, or an http(s)://host:port origin (saved for next time)
+  --token   <token>            Gateway registration token (saved for next time)
+  --auth    <user:pass>        Require HTTP basic auth on the public URL
+  --rewrite-host               Send Host: localhost:<port> (for dev servers that check Host)
+  --host    <ip>               Local address to forward to (default: 127.0.0.1)
+  --relay   <host:port>        Use a custom relay node (default: the gateway's relay)
+
+Options for gateway:
+  --domain  <domain>           Wildcard domain; tunnels get <id>-<port>.<domain>
+  --port    <n>                HTTP(S) port (default: 8080)
+  --bind    <ip>               Address to listen on (default: 0.0.0.0)
+  --tls-cert <path>            Serve HTTPS directly with this wildcard certificate
+  --tls-key  <path>            Private key for --tls-cert
+  --relay   <host:port>        Relay for the gateway; exposers use it too
+  --token   <token>            Registration token (default: generated, kept in ~/.hole/gateway-token)
+  --open                       Let anyone register tunnels without a token
+  --max-tunnels <n>            Most tunnels at once (default: 100)
+
 Options for dashboard:
   --port    <n>                Port to listen on (default: 4321)
 
@@ -156,6 +177,11 @@ Examples:
   # SOCKS5 into a remote network (reach internal services on demand):
   hole up --name my-net --proxy          # on the machine with access
   hole proxy my-net                      # locally: 127.0.0.1:1080
+
+  # Public URL for a local web server (like VS Code dev tunnels or ngrok):
+  hole gateway --domain t.example.com      # once, on a VPS behind a wildcard cert
+  hole expose 3000 --gateway t.example.com --token <token>
+                                           # prints https://<id>-3000.t.example.com
 
   # Relay mode (for CGNAT / mobile networks):
   hole relay --host 203.0.113.10 --port 49737       # on a VPS with UDP 49737 open
@@ -222,6 +248,14 @@ function portOrDie (raw, label = '--port') {
   } catch (e) {
     die(e.message)
   }
+}
+
+// A flag given without a value parses as `true`, and a repeated one as an array.
+function stringFlag (name) {
+  const value = flags[name]
+  if (value === undefined) return null
+  if (typeof value !== 'string') die(`--${name} takes exactly one value`)
+  return value
 }
 
 function serviceNames (device) {
@@ -429,6 +463,55 @@ async function main () {
       break
     }
 
+    // ── expose ─────────────────────────────────────────────────────────────
+    case 'expose': {
+      if (!positional[0]) die('Usage: hole expose <port> [--gateway <domain|url>] [--token t] [--auth user:pass] [--rewrite-host] [--relay host:port] [--host 127.0.0.1]')
+      const auth = stringFlag('auth')
+      if (auth && !/^[^:]+:.+$/.test(auth)) die('--auth must be user:pass')
+      const { run } = await import('./lib/expose.js')
+      await run({
+        port:        portOrDie(positional[0], 'port'),
+        host:        stringFlag('host') ?? '127.0.0.1',
+        gateway:     stringFlag('gateway'),
+        token:       stringFlag('token'),
+        auth,
+        rewriteHost: flags['rewrite-host'] === true,
+        relay:       relayOrNull(flags.relay)
+      })
+      break
+    }
+
+    // ── gateway ────────────────────────────────────────────────────────────
+    case 'gateway': {
+      const rawDomain = stringFlag('domain')
+      if (!rawDomain) die('Usage: hole gateway --domain <domain> [--port 8080] [--bind 0.0.0.0] [--tls-cert path --tls-key path] [--relay host:port] [--token t | --open] [--max-tunnels 100]')
+      const tlsCert = stringFlag('tls-cert')
+      const tlsKey  = stringFlag('tls-key')
+      if (!tlsCert !== !tlsKey) die('--tls-cert and --tls-key must be given together')
+      const token = stringFlag('token')
+      if (token && flags.open) die('--token and --open cannot be combined')
+      const { normalizeDomain } = await import('./lib/tunnel-url.js')
+      let domain
+      try {
+        domain = normalizeDomain(rawDomain)
+      } catch (e) {
+        die(e.message)
+      }
+      const { run } = await import('./lib/gateway.js')
+      await run({
+        domain,
+        port:       portOrDie(flags.port ?? '8080', '--port'),
+        bind:       stringFlag('bind') ?? '0.0.0.0',
+        tlsCert,
+        tlsKey,
+        relay:      relayOrNull(flags.relay),
+        token,
+        open:       flags.open === true,
+        maxTunnels: portOrDie(flags['max-tunnels'] ?? '100', '--max-tunnels')
+      })
+      break
+    }
+
     // ── relay ──────────────────────────────────────────────────────────────
     case 'relay': {
       const { run } = await import('./lib/relay.js')
@@ -550,7 +633,7 @@ _hole_completion() {
   COMPREPLY=()
   cur="\${COMP_WORDS[COMP_CWORD]}"
   prev="\${COMP_WORDS[COMP_CWORD-1]}"
-  opts="up ssh exec copy ping tunnel proxy relay invite accept share receive install-service uninstall-service list add remove status key whoami services audit dashboard acl doctor help completion"
+  opts="up ssh exec copy ping tunnel proxy expose gateway relay invite accept share receive install-service uninstall-service list add remove status key whoami services audit dashboard acl doctor help completion"
 
   case "\${prev}" in
     ssh|exec|copy|ping|tunnel|proxy|client|services|remove|add)

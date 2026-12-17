@@ -58,6 +58,13 @@ test('CLI smoke uses isolated HOME and validates core commands', () => {
     // hole receive with no code arg should exit with usage hint
     const noCode = runHole(home, ['receive'], { expectCode: 1 })
     assert.match(noCode, /Usage: hole receive/)
+
+    assert.match(runHole(home, ['expose'], { expectCode: 1 }), /Usage: hole expose/)
+    assert.match(runHole(home, ['expose', '3000'], { expectCode: 1 }), /No gateway configured/)
+    assert.match(runHole(home, ['expose', '3000', '--gateway', 'x.com', '--auth', 'nopass'], { expectCode: 1 }), /--auth must be user:pass/)
+    assert.match(runHole(home, ['gateway'], { expectCode: 1 }), /Usage: hole gateway/)
+    assert.match(runHole(home, ['gateway', '--domain', 'not a domain'], { expectCode: 1 }), /Invalid domain/)
+    assert.match(runHole(home, ['gateway', '--domain', 't.example.com', '--tls-cert', 'c.pem'], { expectCode: 1 }), /--tls-cert and --tls-key/)
   } finally {
     removeTempHome(home)
   }
