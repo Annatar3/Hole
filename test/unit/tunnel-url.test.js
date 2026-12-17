@@ -12,6 +12,7 @@ import {
   upstreamHeaders,
   isLoopback,
   claimError,
+  bodyFraming,
   basicAuthMatches,
   parseRegister
 } from '../../lib/tunnel-url.js'
@@ -157,4 +158,25 @@ test('claimError lets only the holding key re-register a label', () => {
   assert.match(claimError(tunnels, 'abcdefgh23-80', other, 10), /in use/)
   assert.equal(claimError(tunnels, 'zzzzzzzz22-80', other, 2), null)
   assert.match(claimError(tunnels, 'zzzzzzzz22-80', other, 1), /full/)
+})
+
+test('Connection cannot nominate framing, routing or auth headers for removal', () => {
+  const out = stripHopByHop({
+    connection: 'Content-Length, Host, Cookie, Authorization, X-Forwarded-For, x-custom',
+    'content-length': '5',
+    host: 'h',
+    cookie: 'a=1',
+    authorization: 'Basic x',
+    'x-forwarded-for': '1.1.1.1',
+    'x-custom': 'gone'
+  })
+  assert.deepEqual(out, { 'content-length': '5', host: 'h', cookie: 'a=1', authorization: 'Basic x', 'x-forwarded-for': '1.1.1.1' })
+})
+
+test('bodyFraming picks explicit framing for any method', () => {
+  assert.equal(bodyFraming({ 'transfer-encoding': 'chunked' }), 'chunked')
+  assert.equal(bodyFraming({ 'transfer-encoding': 'chunked', 'content-length': '3' }), 'chunked')
+  assert.equal(bodyFraming({ 'content-length': '3' }), 'length')
+  assert.equal(bodyFraming({ 'content-length': '0' }), 'none')
+  assert.equal(bodyFraming({}), 'none')
 })

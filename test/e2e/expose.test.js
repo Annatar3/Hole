@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import crypto from 'crypto'
 import fs from 'fs'
 import http from 'http'
+import net from 'net'
 import os from 'os'
 import path from 'path'
 import { once } from 'events'
@@ -61,6 +62,24 @@ function request (port, host, { method = 'GET', path = '/', headers = {}, body, 
     req.on('error', reject)
     req.setTimeout(15000, () => req.destroy(new Error(`request to ${host}${path} timed out`)))
     req.end(body)
+  })
+}
+
+// Sends raw bytes and resolves with everything the gateway answers until it
+// goes quiet, so a test controls framing the http client would normalise.
+function rawExchange (port, bytes) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(port, '127.0.0.1')
+    let out = ''
+    let quiet
+    sock.on('data', (d) => {
+      out += d
+      clearTimeout(quiet)
+      quiet = setTimeout(() => { sock.destroy(); resolve(out) }, 1500)
+    })
+    sock.once('error', reject)
+    sock.once('connect', () => sock.write(bytes))
+    setTimeout(() => { sock.destroy(); resolve(out) }, 10000).unref()
   })
 }
 
@@ -143,6 +162,20 @@ test('hole gateway + hole expose serve a local web server at a public URL', { ti
 
     const site = await startExpose(exposeHome, [String(web.port), '--gateway', gatewayOrigin, '--token', token, '--relay', relayAddr])
     procs.push(site.child)
+
+    await t.test('a request body cannot become the next visitor request', async () => {
+      const inner = 'GET /smuggled HTTP/1.1\r\nHost: x\r\nX-Pad: '
+      const chunked = `GET /carrier-te HTTP/1.1\r\nHost: ${site.host}\r\nTransfer-Encoding: chunked\r\n\r\n${inner.length.toString(16)}\r\n${inner}\r\n0\r\n\r\n`
+      const unframed = `GET /carrier-cl HTTP/1.1\r\nHost: ${site.host}\r\nConnection: content-length\r\nContent-Length: ${inner.length}\r\n\r\n${inner}`
+
+      for (const [name, bytes] of [['te', chunked], ['cl', unframed]]) {
+        assert.match(await rawExchange(gwPort, bytes), /^HTTP\/1\.1 200 /, name)
+        const next = await request(gwPort, site.host, { path: `/victim-${name}`, headers: { cookie: 'session=secret' } })
+        assert.equal(String(next.body), `hello from origin /victim-${name}`)
+        assert.equal(web.seen.get(`/victim-${name}`)?.cookie, 'session=secret')
+      }
+      assert.equal(web.seen.has('/smuggled'), false)
+    })
 
     await t.test('gateway and token are saved with mode 0600 after the first success', () => {
       const file = path.join(exposeHome, '.hole', 'gateway.json')
