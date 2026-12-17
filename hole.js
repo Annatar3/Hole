@@ -117,7 +117,8 @@ Options for expose:
 Options for gateway:
   --domain  <domain>           Wildcard domain; tunnels get <id>-<port>.<domain>
   --port    <n>                HTTP(S) port (default: 8080)
-  --bind    <ip>               Address to listen on (default: 0.0.0.0)
+  --bind    <ip>               Address to listen on (default: 127.0.0.1, or 0.0.0.0 with --tls-cert)
+  --trust-proxy                Trust X-Forwarded-* from non-local peers (a TLS terminator on another host)
   --tls-cert <path>            Serve HTTPS directly with this wildcard certificate
   --tls-key  <path>            Private key for --tls-cert
   --relay   <host:port>        Relay for the gateway; exposers use it too
@@ -484,7 +485,7 @@ async function main () {
     // ── gateway ────────────────────────────────────────────────────────────
     case 'gateway': {
       const rawDomain = stringFlag('domain')
-      if (!rawDomain) die('Usage: hole gateway --domain <domain> [--port 8080] [--bind 0.0.0.0] [--tls-cert path --tls-key path] [--relay host:port] [--token t | --open] [--max-tunnels 100]')
+      if (!rawDomain) die('Usage: hole gateway --domain <domain> [--port 8080] [--bind ip] [--tls-cert path --tls-key path] [--trust-proxy] [--relay host:port] [--token t | --open] [--max-tunnels 100]')
       const tlsCert = stringFlag('tls-cert')
       const tlsKey  = stringFlag('tls-key')
       if (!tlsCert !== !tlsKey) die('--tls-cert and --tls-key must be given together')
@@ -501,7 +502,8 @@ async function main () {
       await run({
         domain,
         port:       portOrDie(flags.port ?? '8080', '--port'),
-        bind:       stringFlag('bind') ?? '0.0.0.0',
+        bind:       stringFlag('bind') ?? (tlsCert ? '0.0.0.0' : '127.0.0.1'),
+        trustProxy: flags['trust-proxy'] === true,
         tlsCert,
         tlsKey,
         relay:      relayOrNull(flags.relay),

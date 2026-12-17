@@ -221,8 +221,10 @@ Each URL has the form `https://<id>-<port>.t.example.com`. The id comes from a k
 3. Start the gateway on loopback, behind Caddy:
 
    ```bash
-   hole gateway --domain t.example.com --bind 127.0.0.1
+   hole gateway --domain t.example.com
    ```
+
+   Without `--tls-cert` it listens on `127.0.0.1` only, so nothing reaches it except the terminator on the same host. If the terminator runs on another host, pass `--bind` and `--trust-proxy`, and firewall the port so only the terminator can connect.
 
    It prints a registration token and the exact `hole expose` command to run. The token is generated once and kept in `~/.hole/gateway-token`.
 
@@ -253,7 +255,11 @@ After the first successful run the gateway and token are saved in `~/.hole/gatew
 - A URL is public. Anyone who has it can reach your port unless you set `--auth`. The id is hard to guess, but URLs leak through browser history, referrers and chat logs.
 - Use a wildcard certificate. A certificate per host publishes every tunnel hostname in Certificate Transparency logs.
 - Only the gateway can open a stream to an exposing machine. `hole expose` firewalls every other HyperDHT key.
-- Registering a tunnel needs the gateway's token unless the gateway runs with `--open`.
+- Registering a tunnel needs the gateway's token unless the gateway runs with `--open`. Anyone who can register can serve content under your domain, so keep the token private. The saved token is only ever sent to the gateway it was saved for.
+- Give tunnels a domain of their own. Sibling subdomains can set cookies for the parent domain, so do not hang tunnels under a domain that also hosts a site with logins.
+- `--auth` has no lockout or rate limit. Use a long random password.
+- `X-Forwarded-For` and `X-Forwarded-Proto` from visitors are discarded. They are kept only when the request comes from a terminator on loopback, or when the gateway runs with `--trust-proxy`.
+- Always use an `https` gateway. `hole expose --gateway http://...` to a remote host lets anyone on the network path impersonate the gateway and read the token.
 
 ### Manual pairing — copy the key
 
@@ -430,7 +436,7 @@ If `doctor` passes and `ping` returns a latency, everything is working. If `ping
 | `hole tunnel <device> [service] [--port N]` | Expose a TCP service locally |
 | `hole proxy <device> [--port N] [--relay host:port]` | Local SOCKS5 proxy reaching any service on a remote network |
 | `hole expose <port> [--gateway G] [--token T] [--auth user:pass] [--rewrite-host]` | Give a local port a public URL through a gateway |
-| `hole gateway --domain D [--port N] [--bind IP] [--tls-cert C --tls-key K] [--token T \| --open]` | Run the public HTTP edge for `hole expose` |
+| `hole gateway --domain D [--port N] [--bind IP] [--tls-cert C --tls-key K] [--trust-proxy] [--token T \| --open]` | Run the public HTTP edge for `hole expose` |
 | `hole relay --host <ip> [--port N]` | Run a relay server |
 | `hole invite [--name N] [--relay R]` | Create a short-lived pairing invite |
 | `hole accept <code> [--relay R]` | Accept an invite and register the device |

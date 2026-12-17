@@ -10,6 +10,7 @@ import {
   publicUrl,
   stripHopByHop,
   upstreamHeaders,
+  isLoopback,
   basicAuthMatches,
   parseRegister
 } from '../../lib/tunnel-url.js'
@@ -97,20 +98,25 @@ test('upstreamHeaders sets Host and forwarding headers, strips auth when asked',
   assert.deepEqual(plain, {
     host: 'abcdefgh23-5173.t.example.com',
     authorization: 'Basic dTpw',
-    'x-forwarded-for': '203.0.113.9, 10.0.0.1',
+    'x-forwarded-for': '10.0.0.1',
     'x-forwarded-host': 'abcdefgh23-5173.t.example.com',
     'x-forwarded-proto': 'https',
     accept: '*/*'
   })
+
+  const spoofed = upstreamHeaders({ host: 'h', 'x-forwarded-proto': 'https', 'x-forwarded-for': '1.2.3.4', forwarded: 'for=1.2.3.4' }, { clientAddress: '198.51.100.7', proto: 'http', rewriteHost: false, port: 1, stripAuth: false })
+  assert.equal(spoofed['x-forwarded-for'], '198.51.100.7')
+  assert.equal(spoofed['x-forwarded-proto'], 'http')
+  assert.equal('forwarded' in spoofed, false)
 
   const rewritten = upstreamHeaders(incoming, { clientAddress: '10.0.0.1', proto: 'http', rewriteHost: true, port: 5173, stripAuth: true })
   assert.equal(rewritten.host, 'localhost:5173')
   assert.equal(rewritten['x-forwarded-host'], 'abcdefgh23-5173.t.example.com')
   assert.equal('authorization' in rewritten, false)
 
-  const behindProxy = upstreamHeaders({ host: 'h', 'x-forwarded-proto': 'https' }, { clientAddress: '127.0.0.1', proto: 'http', rewriteHost: false, port: 1, stripAuth: false })
+  const behindProxy = upstreamHeaders({ host: 'h', 'x-forwarded-proto': 'https', 'x-forwarded-for': '203.0.113.9' }, { clientAddress: '127.0.0.1', proto: 'http', rewriteHost: false, port: 1, stripAuth: false, trustForwarded: true })
   assert.equal(behindProxy['x-forwarded-proto'], 'https')
-  assert.equal(behindProxy['x-forwarded-for'], '127.0.0.1')
+  assert.equal(behindProxy['x-forwarded-for'], '203.0.113.9, 127.0.0.1')
 })
 
 test('basicAuthMatches accepts only the exact credentials', () => {
@@ -134,4 +140,9 @@ test('parseRegister validates the control header at the gateway boundary', () =>
   assert.throws(() => parseRegister({ v: 1, type: 'register', port: 80, auth: 'nocolon' }), /auth/)
   assert.throws(() => parseRegister({ v: 1, type: 'register', port: 80, rewriteHost: 'yes' }), /rewriteHost/)
   assert.throws(() => parseRegister(null), /unsupported/)
+})
+
+test('isLoopback recognises only loopback peers', () => {
+  for (const a of ['127.0.0.1', '127.8.9.1', '::1', '::ffff:127.0.0.1']) assert.equal(isLoopback(a), true, a)
+  for (const a of ['10.0.0.1', '203.0.113.9', '::ffff:10.0.0.1', '1127.0.0.1', undefined]) assert.equal(isLoopback(a), false, String(a))
 })
