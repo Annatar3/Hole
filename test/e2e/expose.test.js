@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import crypto from 'crypto'
 import fs from 'fs'
 import http from 'http'
+import os from 'os'
 import path from 'path'
 import { once } from 'events'
 import DHT from 'hyperdht'
@@ -17,6 +18,8 @@ import {
   stopProcess,
   waitForOutput
 } from '../helpers.js'
+
+const lanAddress = Object.values(os.networkInterfaces()).flat().find((i) => i.family === 'IPv4' && !i.internal)?.address
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -48,9 +51,9 @@ async function stopOrigin (origin) {
   await new Promise((resolve) => origin.server.close(resolve))
 }
 
-function request (port, host, { method = 'GET', path = '/', headers = {}, body } = {}) {
+function request (port, host, { method = 'GET', path = '/', headers = {}, body, address = '127.0.0.1' } = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, method, path, agent: false, headers: { host, ...headers } }, (res) => {
+    const req = http.request({ host: address, port, method, path, agent: false, headers: { host, ...headers } }, (res) => {
       const chunks = []
       res.on('data', (c) => chunks.push(c))
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }))
@@ -107,7 +110,7 @@ test('hole gateway + hole expose serve a local web server at a public URL', { ti
     const gwPort    = await freePort()
     const relayAddr = `127.0.0.1:${relayPort}`
     const gatewayOrigin = `http://127.0.0.1:${gwPort}`
-    const gatewayArgs = ['gateway', '--domain', 'localhost', '--port', String(gwPort), '--bind', '127.0.0.1', '--relay', relayAddr]
+    const gatewayArgs = ['gateway', '--domain', 'localhost', '--port', String(gwPort), '--relay', relayAddr]
 
     const relay = spawnHole(['relay', '--host', '127.0.0.1', '--port', String(relayPort)], { home: relayHome })
     procs.push(relay)
@@ -123,6 +126,19 @@ test('hole gateway + hole expose serve a local web server at a public URL', { ti
       const out = await runHoleAsync(strayHome, ['expose', String(web.port), '--gateway', gatewayOrigin, '--token', 'not-the-token', '--relay', relayAddr], { expectCode: 1, timeoutMs: 60000 })
       assert.match(out, /refused the tunnel: invalid token/)
       assert.equal(fs.existsSync(path.join(strayHome, '.hole', 'gateway.json')), false)
+    })
+
+    await t.test('a token saved for one gateway is not sent to another', async () => {
+      const dir = path.join(strayHome, '.hole')
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, 'gateway.json'), JSON.stringify({ gateway: 'http://127.0.0.1:1', token }))
+      const out = await runHoleAsync(strayHome, ['expose', String(web.port), '--gateway', gatewayOrigin, '--relay', relayAddr], { expectCode: 1, timeoutMs: 60000 })
+      assert.match(out, /requires a token/)
+      fs.rmSync(path.join(dir, 'gateway.json'))
+    })
+
+    await t.test('without --bind or TLS the gateway is reachable on loopback only', { skip: !lanAddress && 'no non-loopback IPv4 interface' }, async () => {
+      await assert.rejects(request(gwPort, 'localhost', { address: lanAddress }), /ECONNREFUSED/)
     })
 
     const site = await startExpose(exposeHome, [String(web.port), '--gateway', gatewayOrigin, '--token', token, '--relay', relayAddr])
@@ -233,6 +249,26 @@ test('hole gateway + hole expose serve a local web server at a public URL', { ti
       assert.equal(code, 0, 'expose exits cleanly on SIGTERM')
       const res = await pollRequest(gwPort, site.host, '/', (r) => r.status === 404, 5000)
       assert.equal(res.status, 404)
+    })
+
+    await t.test('a visitor on a non-loopback address cannot spoof X-Forwarded-*', { skip: !lanAddress && 'no non-loopback IPv4 interface' }, async () => {
+      const fresh = await startOrigin()
+      t.after(() => stopOrigin(fresh))
+      const port = await freePort()
+      const wide = spawnHole(['gateway', '--domain', 'localhost', '--port', String(port), '--bind', '0.0.0.0', '--open', '--relay', relayAddr], { home: strayHome })
+      procs.push(wide)
+      await waitForOutput(wide, /Gateway ready/, { timeoutMs: 30000 })
+      const pub = await startExpose(strayHome, [String(fresh.port), '--gateway', `http://127.0.0.1:${port}`, '--relay', relayAddr])
+      procs.push(pub.child)
+
+      const spoof = { 'x-forwarded-for': '6.6.6.6', 'x-forwarded-proto': 'https' }
+      const res = await request(port, pub.host, { path: '/spoof', address: lanAddress, headers: spoof })
+      assert.equal(res.status, 200)
+      assert.equal(fresh.seen.get('/spoof')['x-forwarded-for'], lanAddress)
+      assert.equal(fresh.seen.get('/spoof')['x-forwarded-proto'], 'http')
+
+      await request(port, pub.host, { path: '/local', headers: spoof })
+      assert.equal(fresh.seen.get('/local')['x-forwarded-for'], '6.6.6.6, 127.0.0.1')
     })
 
     await t.test('expose killed without warning: the gateway notices the dead peer', async () => {

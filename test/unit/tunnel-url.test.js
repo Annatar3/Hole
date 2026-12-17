@@ -11,6 +11,7 @@ import {
   stripHopByHop,
   upstreamHeaders,
   isLoopback,
+  claimError,
   basicAuthMatches,
   parseRegister
 } from '../../lib/tunnel-url.js'
@@ -145,4 +146,15 @@ test('parseRegister validates the control header at the gateway boundary', () =>
 test('isLoopback recognises only loopback peers', () => {
   for (const a of ['127.0.0.1', '127.8.9.1', '::1', '::ffff:127.0.0.1']) assert.equal(isLoopback(a), true, a)
   for (const a of ['10.0.0.1', '203.0.113.9', '::ffff:10.0.0.1', '1127.0.0.1', undefined]) assert.equal(isLoopback(a), false, String(a))
+})
+
+test('claimError lets only the holding key re-register a label', () => {
+  const owner = crypto.randomBytes(32)
+  const other = crypto.randomBytes(32)
+  const tunnels = new Map([['abcdefgh23-80', { publicKey: owner }]])
+
+  assert.equal(claimError(tunnels, 'abcdefgh23-80', Buffer.from(owner), 1), null)
+  assert.match(claimError(tunnels, 'abcdefgh23-80', other, 10), /in use/)
+  assert.equal(claimError(tunnels, 'zzzzzzzz22-80', other, 2), null)
+  assert.match(claimError(tunnels, 'zzzzzzzz22-80', other, 1), /full/)
 })
