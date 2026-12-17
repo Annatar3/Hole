@@ -35,7 +35,7 @@ export function runHoleAsync (home, args, { expectCode = 0, timeoutMs = 120000, 
   return new Promise((resolve, reject) => {
     const child = spawn(node, ['hole.js', ...args], {
       cwd: root,
-      env: { ...process.env, HOME: home ?? process.env.HOME, ...extraEnv },
+      env: { ...process.env, HOLE_SYSTEM_PROXY: 'off', HOME: home ?? process.env.HOME, ...extraEnv },
       encoding: 'utf8'
     })
 
@@ -73,7 +73,7 @@ export function runHoleAsync (home, args, { expectCode = 0, timeoutMs = 120000, 
 export function spawnHole (args, { home, extraEnv = {} } = {}) {
   const child = spawn(node, ['hole.js', ...args], {
     cwd: root,
-    env: { ...process.env, HOME: home ?? process.env.HOME, ...extraEnv },
+    env: { ...process.env, HOLE_SYSTEM_PROXY: 'off', HOME: home ?? process.env.HOME, ...extraEnv },
     stdio: ['ignore', 'pipe', 'pipe']
   })
   child.output = ''

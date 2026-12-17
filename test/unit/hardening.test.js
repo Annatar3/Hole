@@ -86,14 +86,43 @@ test('a damaged ACL stops the agent instead of opening it', async () => {
   }
 })
 
-test('--proxy refuses to start without an ACL unless --proxy-open is given', async () => {
-  const home = makeTempHome('hole-hardening-proxy-')
-  try {
-    const out = await runHoleAsync(home, ['up', '--proxy'], { expectCode: 1, timeoutMs: 20000 })
-    assert.match(out, /--proxy needs an ACL/)
-  } finally {
-    removeTempHome(home)
+test('a proxy-only grant opens the exit to that key and closes nothing else', async () => {
+  const { aclCheck, aclHasProxyClient } = await import('../../lib/acl.js')
+  const paired = Buffer.alloc(32, 5)
+  const other  = Buffer.alloc(32, 6)
+  const acl = { 'paired-05050505': { key: paired.toString('hex'), services: ['proxy'] } }
+
+  assert.equal(aclCheck(acl, paired, 'proxy', { closedWhenEmpty: true }), true)
+  assert.equal(aclCheck(acl, other, 'proxy', { closedWhenEmpty: true }), false)
+  assert.equal(aclCheck(acl, other, 'ssh'), true, 'pairing a browse-through device must not lock others out of SSH')
+  assert.equal(aclCheck(acl, other, 'web'), true)
+  assert.equal(aclHasProxyClient(acl), true)
+  assert.equal(aclHasProxyClient({}), false)
+  assert.equal(aclHasProxyClient({ friend: { key: other.toString('hex'), services: ['web'] } }), false)
+
+  const mixed = { ...acl, friend: { key: other.toString('hex'), services: ['web'] } }
+  assert.equal(aclCheck(mixed, paired, 'ssh'), false, 'once anyone is listed for an ordinary service, the rest are closed')
+  assert.equal(aclCheck(mixed, other, 'web'), true)
+  assert.equal(aclCheck(mixed, other, 'proxy', { closedWhenEmpty: true }), false)
+})
+
+test('parseProxyRequest reads CONNECT and plain HTTP proxy requests', async () => {
+  const { parseProxyRequest } = await import('../../lib/http-proxy.js')
+  assert.equal(parseProxyRequest(Buffer.from('CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n')), null)
+
+  const tunnel = parseProxyRequest(Buffer.from('CONNECT example.com:8443 HTTP/1.1\r\nHost: x\r\n\r\nTLS'))
+  assert.deepEqual([tunnel.connect, tunnel.host, tunnel.port, tunnel.length], [true, 'example.com', 8443, 46])
+  assert.equal(parseProxyRequest(Buffer.from('CONNECT [2001:db8::1]:443 HTTP/1.1\r\n\r\n')).host, '2001:db8::1')
+
+  const plain = parseProxyRequest(Buffer.from('GET http://example.com:8080/a?b=1 HTTP/1.1\r\nHost: example.com:8080\r\nProxy-Authorization: Basic c2VjcmV0\r\nProxy-Connection: keep-alive\r\nAccept: */*\r\n\r\n'))
+  assert.deepEqual([plain.connect, plain.host, plain.port], [false, 'example.com', 8080])
+  assert.equal(plain.head.toString(), 'GET /a?b=1 HTTP/1.1\r\nHost: example.com:8080\r\nAccept: */*\r\nConnection: close\r\n\r\n')
+  assert.equal(parseProxyRequest(Buffer.from('GET http://example.com HTTP/1.1\r\n\r\n')).head.toString().startsWith('GET / HTTP/1.1'), true)
+
+  for (const bad of ['GET /local HTTP/1.1', 'GET https://example.com/ HTTP/1.1', 'CONNECT example.com:99999 HTTP/1.1', 'CONNECT user@example.com:443 HTTP/1.1', 'garbage']) {
+    assert.throws(() => parseProxyRequest(Buffer.from(`${bad}\r\n\r\n`)), bad)
   }
+  assert.throws(() => parseProxyRequest(Buffer.alloc(17 * 1024, 65)))
 })
 
 test('forwards and service arguments with shell or unit syntax are refused', async () => {

@@ -30,6 +30,7 @@ Usage:
   hole ping <target>           Check if a remote service is reachable (DHT latency)
   hole tunnel <target> [svc]   Open a local port to a remote service
   hole ssh-config              Print (or --install) SSH config so plain ssh/scp/git reach <name>.hole
+  hole vpn [device|code]       Browse through another machine, yours or a friend's (hole vpn off undoes it)
   hole proxy <target>          Local SOCKS5 proxy that reaches any service on a remote network
   hole expose <port>           Share a local port: a one-time code, or a public URL with a gateway
   hole open <code>             Open a port shared with \`hole expose\` on a local port
@@ -185,6 +186,11 @@ Examples:
   hole ssh-config --install                # once
   ssh alice@my-server.hole
   rsync -a ./site/ my-server.hole:/var/www/
+
+  # Browse through your home PC or a friend's machine (no VPN provider):
+  hole up --proxy                          # on that machine; prints a pairing code
+  hole vpn cedar-blue-oak-fern-dusk-7823   # on yours, the first time
+  hole vpn                                 # afterwards
 
   # Multiple services on one host:
   hole up --name my-pc --forward rdp:3389 --forward web:3000
@@ -498,6 +504,17 @@ async function main () {
       break
     }
 
+    // ── vpn ────────────────────────────────────────────────────────────────
+    case 'vpn': {
+      const { vpn } = await import('./lib/vpn.js')
+      await vpn({
+        arg:   positional[0] ?? null,
+        port:  portOrDie(flags.port ?? '1080', '--port'),
+        relay: relayOrNull(flags.relay)
+      })
+      break
+    }
+
     // ── proxy ──────────────────────────────────────────────────────────────
     case 'proxy': {
       const target = positional[0]
@@ -697,7 +714,7 @@ _hole_completion() {
   COMPREPLY=()
   cur="\${COMP_WORDS[COMP_CWORD]}"
   prev="\${COMP_WORDS[COMP_CWORD-1]}"
-  opts="up ssh exec copy ping tunnel ssh-config proxy expose open gateway relay invite accept share receive install-service uninstall-service list add remove status key whoami services audit dashboard acl doctor help completion"
+  opts="up ssh exec copy ping tunnel ssh-config vpn proxy expose open gateway relay invite accept share receive install-service uninstall-service list add remove status key whoami services audit dashboard acl doctor help completion"
 
   case "\${prev}" in
     ssh|exec|copy|ping|tunnel|proxy|client|services|remove|add)

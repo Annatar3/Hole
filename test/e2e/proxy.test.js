@@ -1,11 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import net from 'net'
+import http from 'node:http'
+import fs from 'node:fs'
+import path from 'node:path'
 import DHT from 'hyperdht'
 import {
   freePort,
   makeTempHome,
   removeTempHome,
+  runHoleAsync,
   spawnHole,
   stopProcess,
   waitForOutput
@@ -246,5 +250,168 @@ test('proxy exit ignores a CONNECT header whose port is not a plain port number'
     await new Promise((resolve) => local.close(resolve))
     removeTempHome(serverHome)
     removeTempHome(relayHome)
+  }
+})
+
+// A stand-in for the desktop's settings tool, so the suite never touches the
+// real system proxy. Each key is a file in FAKE_GS_DIR.
+function fakeGsettings (dir) {
+  const bin = path.join(dir, 'bin')
+  const store = path.join(dir, 'store')
+  fs.mkdirSync(bin)
+  fs.mkdirSync(store)
+  fs.writeFileSync(path.join(bin, 'gsettings'), `#!/bin/sh
+f="$FAKE_GS_DIR/$2.$3"
+case "$1" in
+  get) if [ -f "$f" ]; then cat "$f"; else echo "''"; fi ;;
+  set) printf '%s\\n' "$4" > "$f" ;;
+esac
+`, { mode: 0o755 })
+  const file = (key) => path.join(store, key)
+  const get = (key) => fs.readFileSync(file(key), 'utf8').trim()
+  const set = (key, value) => fs.writeFileSync(file(key), value + '\n')
+  set('org.gnome.system.proxy.mode', "'none'")
+  set('org.gnome.system.proxy.http.host', "'corp.example'")
+  set('org.gnome.system.proxy.http.port', '3128')
+  return {
+    get,
+    env: { PATH: `${bin}:${process.env.PATH}`, FAKE_GS_DIR: store, XDG_CURRENT_DESKTOP: 'GNOME', HOLE_SYSTEM_PROXY: '' }
+  }
+}
+
+function proxyGet (proxyPort, url) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: proxyPort, method: 'GET', path: url, headers: { Host: new URL(url).host } }, (res) => {
+      let body = ''
+      res.on('data', (d) => { body += d })
+      res.on('end', () => resolve({ status: res.statusCode, body }))
+    })
+    req.setTimeout(20000, () => req.destroy(new Error('proxy request timed out')))
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+function proxyConnectGet (proxyPort, host, port, pathName) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(proxyPort, '127.0.0.1')
+    let buf = ''
+    let tunneled = false
+    const timer = setTimeout(() => { sock.destroy(); reject(new Error(`CONNECT timed out: ${buf}`)) }, 20000)
+    sock.on('error', (e) => { clearTimeout(timer); reject(e) })
+    sock.on('connect', () => sock.write(`CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n\r\n`))
+    sock.on('data', (d) => {
+      buf += d
+      if (!tunneled && buf.includes('\r\n\r\n')) {
+        tunneled = true
+        const status = buf.split(' ')[1]
+        buf = ''
+        if (status !== '200') { clearTimeout(timer); sock.destroy(); return resolve({ status }) }
+        sock.write(`GET ${pathName} HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`)
+      }
+    })
+    sock.on('close', () => { clearTimeout(timer); resolve({ status: '200', body: buf }) })
+  })
+}
+
+const exited = (child) => new Promise((resolve) => child.exitCode !== null ? resolve() : child.once('exit', resolve))
+
+test('hole up --proxy pairs a device by code, and hole vpn browses through it with the system proxy set and restored', { timeout: 240000 }, async () => {
+  const exitHome     = makeTempHome('hole-e2e-vpn-exit-')
+  const clientHome   = makeTempHome('hole-e2e-vpn-client-')
+  const strangerHome = makeTempHome('hole-e2e-vpn-stranger-')
+  const relayHome    = makeTempHome('hole-e2e-vpn-relay-')
+  const gs = fakeGsettings(clientHome)
+  const statePath = path.join(clientHome, '.hole', 'system-proxy.json')
+  const procs = []
+  let origin
+
+  const settings = () => ['mode', 'http.host', 'http.port', 'https.host', 'socks.host'].map(k => gs.get(`org.gnome.system.proxy.${k}`).replace(/^'|'$/g, '')).join(' ')
+  const startVpn = async (args, port) => {
+    const child = spawnHole(['vpn', ...args, '--port', String(port)], { home: clientHome, extraEnv: gs.env })
+    procs.push(child)
+    await waitForOutput(child, /Press Ctrl\+C to stop/, { timeoutMs: 60000 })
+    return child
+  }
+
+  try {
+    origin = http.createServer((req, res) => res.end(`origin saw ${req.method} ${req.url} host=${req.headers.host} proxy=${req.headers['proxy-connection'] ?? 'none'}`))
+    await new Promise((resolve) => origin.listen(0, '127.0.0.1', resolve))
+    const originPort = origin.address().port
+
+    const relayPort = await freePort()
+    const relayAddr = `127.0.0.1:${relayPort}`
+    const relay = spawnHole(['relay', '--host', '127.0.0.1', '--port', String(relayPort)], { home: relayHome })
+    procs.push(relay)
+    await waitForOutput(relay, /Relay ready/, { timeoutMs: 20000 })
+
+    // No ACL and no --proxy-open: the exit starts closed and offers a code.
+    const up = spawnHole(['up', '--name', 'ci-vpn-exit', '--proxy', '--proxy-allow-lan', '--relay', relayAddr], { home: exitHome })
+    procs.push(up)
+    const upOut = await waitForOutput(up, /hole vpn (?:[a-z]+-){5}\d{4}/, { timeoutMs: 45000 })
+    const code = upOut.match(/hole vpn ((?:[a-z]+-){5}\d{4})/)[1]
+    const proxyKey = [...upOut.matchAll(/key:\s+([0-9a-f]{64})/gi)].map(m => m[1]).pop()
+
+    // Before anyone is paired, the exit refuses a device that only has its key.
+    const strangerPort = await freePort()
+    const stranger = spawnHole(['proxy', proxyKey, '--port', String(strangerPort), '--relay', relayAddr], { home: strangerHome })
+    procs.push(stranger)
+    await waitForOutput(stranger, /Press Ctrl\+C to stop/, { timeoutMs: 30000 })
+    assert.equal((await proxyGet(strangerPort, `http://127.0.0.1:${originPort}/stranger`)).status, 502)
+
+    const port1 = await freePort()
+    const vpn = await startVpn([code, '--relay', relayAddr], port1)
+    assert.match(vpn.output, /Your system proxy now points here/)
+    assert.match(vpn.output, /Exit\s+: ci-vpn-exit .* at \d+\.\d+\.\d+\.\d+/)
+    await waitForOutput(up, /Paired with [0-9a-f]{16}/, { timeoutMs: 10000 })
+    const acl = JSON.parse(fs.readFileSync(path.join(exitHome, '.hole', 'acl.json'), 'utf8'))
+    const clientKey = (await runHoleAsync(clientHome, ['key', '--raw'])).trim()
+    assert.deepEqual(Object.values(acl), [{ key: clientKey, services: ['proxy'] }])
+
+    assert.equal(settings(), `manual 127.0.0.1 ${port1} 127.0.0.1 127.0.0.1`)
+    assert.equal(fs.statSync(statePath).mode & 0o777, 0o600)
+
+    const plain = await proxyGet(port1, `http://127.0.0.1:${originPort}/plain?x=1`)
+    assert.equal(plain.status, 200)
+    assert.equal(plain.body, `origin saw GET /plain?x=1 host=127.0.0.1:${originPort} proxy=none`)
+    const tunneled = await proxyConnectGet(port1, '127.0.0.1', originPort, '/tunneled')
+    assert.match(tunneled.body, /origin saw GET \/tunneled/)
+
+    // The stranger is still refused after someone else paired.
+    assert.equal((await proxyGet(strangerPort, `http://127.0.0.1:${originPort}/stranger2`)).status, 502)
+
+    // Ctrl+C puts the previous settings back, including ones hole never set.
+    vpn.kill('SIGINT')
+    await exited(vpn)
+    assert.equal(settings(), 'none corp.example 3128  ')
+    assert.equal(fs.existsSync(statePath), false)
+
+    // A hard kill cannot restore. The settings stay pointed at the dead port
+    // (nothing leaks), and the next start restores before it saves again.
+    const port2 = await freePort()
+    const second = await startVpn([], port2)
+    assert.equal(settings(), `manual 127.0.0.1 ${port2} 127.0.0.1 127.0.0.1`)
+    second.kill('SIGKILL')
+    await exited(second)
+    assert.equal(settings(), `manual 127.0.0.1 ${port2} 127.0.0.1 127.0.0.1`)
+
+    const port3 = await freePort()
+    const third = await startVpn(['ci-vpn-exit'], port3)
+    assert.equal(settings(), `manual 127.0.0.1 ${port3} 127.0.0.1 127.0.0.1`)
+    third.kill('SIGTERM')
+    await exited(third)
+    assert.equal(settings(), 'none corp.example 3128  ', 'the original settings survive a crash in between')
+
+    // And `hole vpn off` is the manual way out after a crash.
+    const fourth = await startVpn([], await freePort())
+    fourth.kill('SIGKILL')
+    await exited(fourth)
+    assert.match(await runHoleAsync(clientHome, ['vpn', 'off'], { extraEnv: gs.env }), /System proxy restored/)
+    assert.equal(settings(), 'none corp.example 3128  ')
+    assert.match(await runHoleAsync(clientHome, ['vpn', 'off'], { extraEnv: gs.env }), /Nothing to restore/)
+  } finally {
+    for (const child of procs.reverse()) await stopProcess(child)
+    await new Promise((resolve) => origin?.close(resolve) ?? resolve())
+    for (const home of [exitHome, clientHome, strangerHome, relayHome]) removeTempHome(home)
   }
 })

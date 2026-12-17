@@ -13,7 +13,7 @@ hole ssh/tunnel ──[relay]──── hole up
 **New in 0.6.0:** [`hole expose`](#share-a-port-with-a-friend-hole-expose--hole-open) shares a local port with one command: a one-time code your friend opens with `hole open`, or a public HTTPS URL through [your own `hole gateway`](#public-urls-hole-gateway--hole-expose). ACLs now work per service (`hole acl add friend <key> --service web`). This release is also a security release. Read the upgrade notes before updating:
 
 - Invite and share codes are longer (`blue-river-cedar-moss-tide-4821`). Both machines must run 0.6.0 to pair or share.
-- `hole up --proxy` refuses to start without an ACL. Add your client with `hole acl add`, or pass `--proxy-open`.
+- `hole up --proxy` lets nobody through until a device is paired or listed (`hole vpn <code>`, `hole acl add`), unless you pass `--proxy-open`.
 - `ssh` now pins each device's host key to its Hole key. The first connection after the upgrade records it again.
 - `hole receive` never overwrites an existing file.
 - Clients now identify themselves with the machine key (`hole key`). Earlier versions sent a random key, so an ACL entry never matched. If you relied on an ACL, it now does what it says.
@@ -31,6 +31,7 @@ hole ssh/tunnel ──[relay]──── hole up
 | `hole exec` | Run a command remotely, get output, exit |
 | `hole copy` | `scp`-style file transfer over P2P |
 | `hole tunnel` | Expose any TCP service (RDP, HTTP, DB…) locally |
+| `hole vpn` | Browse through another machine, yours or a friend's: no VPN provider, one command each side |
 | `hole proxy` | Local SOCKS5 proxy that reaches any service on a remote network |
 | `hole expose` / `hole open` | Share a local port with a one-time code, or get a public HTTPS URL through your own `hole gateway` |
 | `hole gateway` | Self-hosted public edge for `hole expose` (run on a VPS) |
@@ -153,6 +154,37 @@ Save to a specific path with `--out`:
 hole receive amber-stone-cedar-fern-dusk-7823 --out ~/Downloads/report.pdf
 ```
 
+### Browse through another machine — hole vpn
+
+Your own home PC, or a friend's machine in another country, becomes your way out to the internet. There is no VPN company in between: the traffic goes directly between the two machines, encrypted, and leaves from the other machine's ordinary connection.
+
+On the machine to browse through:
+
+```bash
+hole up --proxy
+# No device may browse through this machine yet. On the device that should:
+#   hole vpn cedar-blue-oak-fern-dusk-7823
+```
+
+On your machine:
+
+```bash
+hole vpn cedar-blue-oak-fern-dusk-7823    # the first time: pairs, then connects
+hole vpn                                  # every time after that
+```
+
+Press Ctrl+C to stop. The code works once, for 10 minutes; to pair another device later, run `hole invite` on the exit machine and pass that code to `hole vpn`.
+
+What it does and does not do:
+
+- **On GNOME (Linux) it sets the system proxy for you** and puts your previous settings back when you stop. On other systems it prints the proxy address to enter in your system or browser settings; setting it automatically there is not implemented yet.
+- **It covers apps that follow the system proxy**: browsers and most desktop apps. It is not a full VPN. Terminal tools, UDP traffic, and WebRTC calls (which can reveal your real address to a site) do not go through it.
+- **Host names are looked up at the exit**, not on your machine, for anything using the HTTP/HTTPS proxy setting.
+- **If the exit drops, traffic stops.** Nothing falls back to your own connection while `hole vpn` runs. After a crash or a hard kill the system proxy still points at the dead port; run `hole vpn off` (or `hole vpn` again) to restore your settings.
+- **The exit owner is the one the internet sees.** Everything you do appears to come from their address. Only pair devices you trust, and only use an exit whose owner has agreed.
+- **Pairing grants browsing only.** The paired device can use the exit and nothing else on that machine. It shows up in `hole acl list` as `paired-…`; `hole acl remove` revokes it.
+- **This is not built to defeat network censorship.** Hole's traffic is plain HyperDHT over UDP and is easy for a filtering system to recognise and block.
+
 ### Reach any service on a remote network — hole proxy
 
 `hole proxy` gives you a local SOCKS5 proxy whose exit is a machine running
@@ -196,10 +228,9 @@ adversary doing active protocol analysis.
   private/loopback/link-local addresses (RFC1918, `127.0.0.0/8`,
   `169.254.0.0/16`, `fc00::/7`, `fe80::/10`) so an untrusted client can't pivot
   into the network. Add `--proxy-allow-lan` on `hole up` to allow them.
-- With no ACL, anyone who has the proxy service key could route traffic
-  through this machine, so `hole up --proxy` refuses to start until you add
-  your client with `hole acl add <name> <key>` (its key is `hole key` on the
-  client). `--proxy-open` overrides this.
+- The exit lets nobody through until a device is paired with it or listed
+  with `hole acl add <name> <key>`. `--proxy-open` overrides this and accepts
+  any client that has the proxy key.
 - Only `CONNECT`-style TCP proxying is supported (no UDP ASSOCIATE, no BIND) —
   enough for HTTP(S), most TCP services, and `curl`/browser/proxychains clients.
 
@@ -437,6 +468,8 @@ hole acl add friend <their-key> --service web
 
 Changes apply to new connections without restarting `hole up`. An empty ACL means open mode: any key is accepted, except for `--proxy`, which then refuses everyone unless started with `--proxy-open`.
 
+Entries that grant only the `proxy` service (what `hole vpn` pairing creates) are separate from the rest: they let that device browse through this machine and do not close SSH or the forwards to anyone else. As soon as you list a device for anything else, only listed devices can reach SSH and the forwards.
+
 ---
 
 ## Run as a service
@@ -488,6 +521,7 @@ If `doctor` passes and `ping` returns a latency, everything is working. If `ping
 | `hole exec <device> <user> -- <cmd>` | Run a command, capture output, exit |
 | `hole copy <src> <dest> [user]` | Copy files (`device:/path` for remote side) |
 | `hole tunnel <device> [service] [--port N]` | Expose a TCP service locally |
+| `hole vpn [device\|code\|off]` | Browse through a paired machine; sets and restores the system proxy on GNOME |
 | `hole proxy <device> [--port N] [--relay host:port]` | Local SOCKS5 proxy reaching any service on a remote network |
 | `hole expose <port> [--p2p] [--gateway G] [--token T] [--auth user:pass] [--rewrite-host]` | Share a local port by one-time code, or by public URL through a gateway |
 | `hole ssh-config [--install]` | Print or install SSH config so plain `ssh`/`scp`/`git` reach `<name>.hole` |
