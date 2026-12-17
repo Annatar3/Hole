@@ -9,7 +9,7 @@ import { makeTempHome, removeTempHome, runHoleAsync } from '../helpers.js'
 test('isPrivateAddress covers every spelling of a private address', () => {
   for (const ip of [
     '127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '0.0.0.0', '100.64.0.1',
-    '::1', '0:0:0:0:0:0:0:1', '::', '::ffff:127.0.0.1', '::ffff:7f00:1', '::ffff:a00:1',
+    '::1', '0:0:0:0:0:0:0:1', '::', '0:0:0:0:0:ffff:7f00:1', '0000:0000:0000:0000:0000:ffff:0a00:0001', '::ffff:127.0.0.1', '::ffff:7f00:1', '::ffff:a00:1',
     'fe80::1', 'febf::1', 'fc00::1', 'fd12::1', '64:ff9b::7f00:1', '2002:7f00:1::', '', 'localhost', null
   ]) assert.equal(isPrivateAddress(ip), true, String(ip))
   for (const ip of ['1.1.1.1', '100.63.255.255', '172.32.0.1', '2606:4700:4700::1111', '::ffff:1.1.1.1']) {
@@ -55,6 +55,32 @@ test('registry refuses hostile names and users, and state files are private', as
     assert.equal(fs.statSync(path.join(home, '.hole')).mode & 0o777, 0o700)
     assert.equal(fs.statSync(path.join(home, '.hole', 'devices.json')).mode & 0o777, 0o600)
     await runHoleAsync(home, ['ssh', 'constructor'], { expectCode: 1 })
+  } finally {
+    removeTempHome(home)
+  }
+})
+
+test('an existing world-readable ~/.hole is tightened on first use', async () => {
+  const home = makeTempHome('hole-hardening-modes-')
+  try {
+    fs.mkdirSync(path.join(home, '.hole'), { mode: 0o755 })
+    fs.chmodSync(path.join(home, '.hole'), 0o755)
+    await runHoleAsync(home, ['status'])
+    assert.equal(fs.statSync(path.join(home, '.hole')).mode & 0o777, 0o700)
+  } finally {
+    removeTempHome(home)
+  }
+})
+
+test('a damaged ACL stops the agent instead of opening it', async () => {
+  const home = makeTempHome('hole-hardening-acl-')
+  try {
+    fs.mkdirSync(path.join(home, '.hole'))
+    for (const content of ['{ not json', '[]', '{"laptop":"short"}']) {
+      fs.writeFileSync(path.join(home, '.hole', 'acl.json'), content)
+      const out = await runHoleAsync(home, ['up'], { expectCode: 1, timeoutMs: 20000 })
+      assert.match(out, /not a valid ACL/, content)
+    }
   } finally {
     removeTempHome(home)
   }

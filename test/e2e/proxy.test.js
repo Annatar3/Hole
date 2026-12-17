@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import net from 'net'
+import DHT from 'hyperdht'
 import {
   freePort,
   makeTempHome,
@@ -194,6 +195,56 @@ test('hole up --proxy refuses to dial private addresses unless --proxy-allow-lan
     await new Promise((resolve) => echoServer?.close(resolve) ?? resolve())
     removeTempHome(serverHome)
     removeTempHome(clientHome)
+    removeTempHome(relayHome)
+  }
+})
+
+test('proxy exit ignores a CONNECT header whose port is not a plain port number', { timeout: 90000 }, async () => {
+  const serverHome = makeTempHome('hole-e2e-proxy-guard-server-')
+  const relayHome  = makeTempHome('hole-e2e-proxy-guard-relay-')
+  let relay
+  let up
+  let dht
+  let reached = 0
+  const local = net.createServer((socket) => { reached++; socket.destroy() })
+
+  try {
+    await new Promise((resolve) => local.listen(0, '127.0.0.1', resolve))
+    const relayPort = await freePort()
+    const relayAddr = `127.0.0.1:${relayPort}`
+    relay = spawnHole(['relay', '--host', '127.0.0.1', '--port', String(relayPort)], { home: relayHome })
+    await waitForOutput(relay, /Relay ready/, { timeoutMs: 20000 })
+
+    up = spawnHole(['up', '--name', 'ci-guard', '--proxy', '--relay', relayAddr], { home: serverHome })
+    const upOutput = await waitForOutput(up, /Waiting for connections/, { timeoutMs: 30000 })
+    const proxyKey = [...upOutput.matchAll(/key:\s+([0-9a-f]{64})/gi)].map(m => m[1]).pop()
+
+    dht = new DHT({ bootstrap: [relayAddr] })
+    await dht.ready()
+    const send = (header) => new Promise((resolve) => {
+      const conn = dht.connect(Buffer.from(proxyKey, 'hex'))
+      let reply = ''
+      conn.on('data', (d) => { reply += d })
+      conn.on('error', () => {})
+      conn.on('close', () => resolve(reply))
+      conn.write(JSON.stringify(header) + '\n')
+      setTimeout(() => conn.destroy(), 8000).unref()
+    })
+
+    const inside = { host: '127.0.0.1', port: local.address().port }
+    for (const port of [inside, `/tmp/x.sock`, 70000, -1, 1.5, null]) {
+      const reply = await send({ host: '1.1.1.1', port })
+      assert.doesNotMatch(reply, /"ok":true/, JSON.stringify(port))
+    }
+    assert.match(await send(inside), /private address/)
+    assert.equal(reached, 0)
+    assert.equal(up.exitCode, null, `agent must survive bad headers:\n${up.output}`)
+  } finally {
+    await dht?.destroy()
+    await stopProcess(up)
+    await stopProcess(relay)
+    await new Promise((resolve) => local.close(resolve))
+    removeTempHome(serverHome)
     removeTempHome(relayHome)
   }
 })

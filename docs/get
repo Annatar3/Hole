@@ -56,7 +56,7 @@ say "Platform : $OS / $ARCH  →  $ASSET"
 API_URL="https://api.github.com/repos/$REPO/releases/latest"
 DOWNLOAD_URL=$(curl -fsSL "$API_URL" \
   | grep '"browser_download_url"' \
-  | grep "\"$ASSET\"" \
+  | grep "/$ASSET\"" \
   | head -1 \
   | cut -d'"' -f4)
 

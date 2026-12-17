@@ -177,6 +177,23 @@ test('hole gateway + hole expose serve a local web server at a public URL', { ti
       assert.equal(web.seen.has('/smuggled'), false)
     })
 
+    await t.test('an Upgrade the origin does not accept is not spliced into a raw pipe', async () => {
+      const paths = []
+      const plain = http.createServer((req, res) => { paths.push(req.url); res.end('plain') })
+      await new Promise((resolve) => plain.listen(0, '127.0.0.1', resolve))
+      t.after(() => { plain.closeAllConnections(); plain.close() })
+      const tun = await startExpose(strayHome, [String(plain.address().port), '--gateway', gatewayOrigin, '--token', token, '--relay', relayAddr])
+      procs.push(tun.child)
+
+      const out = await rawExchange(gwPort,
+        `GET /first HTTP/1.1\r\nHost: ${tun.host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n` +
+        `GET /second HTTP/1.1\r\nHost: ${tun.host}\r\nX-Forwarded-For: 6.6.6.6\r\n\r\n`)
+      assert.match(out, /^HTTP\/1\.1 200 /)
+      await sleep(500)
+      assert.deepEqual(paths, ['/first'])
+      await stopProcess(tun.child)
+    })
+
     await t.test('gateway and token are saved with mode 0600 after the first success', () => {
       const file = path.join(exposeHome, '.hole', 'gateway.json')
       assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { gateway: gatewayOrigin, token })
