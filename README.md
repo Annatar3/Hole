@@ -25,6 +25,8 @@ hole ssh/tunnel ──[relay]──── hole up
 | `hole copy` | `scp`-style file transfer over P2P |
 | `hole tunnel` | Expose any TCP service (RDP, HTTP, DB…) locally |
 | `hole proxy` | Local SOCKS5 proxy that reaches any service on a remote network |
+| `hole expose` | Public HTTPS URL for a local web server, through your own `hole gateway` |
+| `hole gateway` | Self-hosted public edge for `hole expose` (run on a VPS) |
 | `hole share` | Send a file to anyone with a short one-time code — no pre-registration |
 | `hole key` | Show this machine's Hole public key for pairing/ACL setup |
 | `hole services` | Inspect registered service keys |
@@ -73,9 +75,9 @@ npm run build     # outputs to dist/
 Tests run entirely on the local machine / CI runner. They do not use GCP instances or external SSH hosts. E2E exercises the real `node hole.js` code path (HyperDHT + local relay). The **packaged Linux binary** is smoke-tested in the release workflow after `npm run build`; it is not part of the regular test suite.
 
 ```bash
-npm run test:unit  # pure helpers: args, registry, identity
+npm run test:unit  # pure helpers: args, registry, identity, SOCKS5, tunnel URLs
 npm run test:cli   # CLI command smoke tests with isolated HOME
-npm run test:e2e   # P2P stacks: invite, tunnel, share, proxy, --forward, hole exec/ssh/copy (needs OpenSSH ssh+scp in PATH)
+npm run test:e2e   # P2P stacks: invite, tunnel, share, proxy, gateway + expose, --forward, hole exec/ssh/copy (needs OpenSSH ssh+scp in PATH)
 npm test           # all of the above
 ```
 
@@ -191,6 +193,67 @@ adversary doing active protocol analysis.
   restrict it with `hole acl add <name> <key>` before exposing a real exit.
 - Only `CONNECT`-style TCP proxying is supported (no UDP ASSOCIATE, no BIND) —
   enough for HTTP(S), most TCP services, and `curl`/browser/proxychains clients.
+
+### Public URLs: hole gateway + hole expose
+
+`hole expose` gives a local web server a public HTTPS URL that any browser can open, like VS Code dev tunnels or ngrok. You host the public side yourself. `hole gateway` runs on a VPS, takes the browser's request, and carries it over HyperDHT to the machine running `hole expose`. That machine needs no open ports.
+
+```
+browser ──HTTPS──> Caddy ──> hole gateway ══[HyperDHT]══> hole expose ──> localhost:3000
+```
+
+Each URL has the form `https://<id>-<port>.t.example.com`. The id comes from a key derived from this machine's keypair and the port, so a port keeps its URL across restarts. The gateway computes the id from the key the exposer proves it holds. Nobody can claim another machine's URL.
+
+**One-time VPS setup:**
+
+1. Point DNS for both `t.example.com` and `*.t.example.com` at the VPS. `hole expose` reads `https://t.example.com/.well-known/hole-gateway` to find the gateway.
+2. Get one certificate that covers `t.example.com` and `*.t.example.com`. Wildcard certificates need the ACME DNS challenge. Caddy does this with your DNS provider's plugin:
+
+   ```
+   t.example.com, *.t.example.com {
+   	tls {
+   		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+   	}
+   	reverse_proxy 127.0.0.1:8080
+   }
+   ```
+
+3. Start the gateway on loopback, behind Caddy:
+
+   ```bash
+   hole gateway --domain t.example.com --bind 127.0.0.1
+   ```
+
+   It prints a registration token and the exact `hole expose` command to run. The token is generated once and kept in `~/.hole/gateway-token`.
+
+To skip Caddy, serve TLS from the gateway itself with a wildcard certificate you renew yourself (for example certbot with a DNS plugin). Restart the gateway after each renewal. Port 443 needs root or `CAP_NET_BIND_SERVICE`.
+
+```bash
+hole gateway --domain t.example.com --port 443 \
+  --tls-cert /etc/letsencrypt/live/t.example.com/fullchain.pem \
+  --tls-key  /etc/letsencrypt/live/t.example.com/privkey.pem
+```
+
+**Daily use:**
+
+```bash
+hole expose 3000 --gateway t.example.com --token <token>
+# Public URL:
+#   https://k3v7q2m4xa-3000.t.example.com
+```
+
+After the first successful run the gateway and token are saved in `~/.hole/gateway.json`, so `hole expose 3000` is enough from then on. `HOLE_GATEWAY` and `HOLE_GATEWAY_TOKEN` take precedence over the saved values. The local server may start later. Until it does, visitors get a 502. WebSockets work. If the gateway restarts, `hole expose` reconnects on its own.
+
+- `--auth alice:s3cret` puts HTTP basic auth in front of the URL. The gateway checks it and removes the `Authorization` header before forwarding.
+- `--rewrite-host` sends `Host: localhost:<port>` to your server. Vite, webpack-dev-server and similar tools reject requests for hosts they don't know. The public host stays available in `X-Forwarded-Host`.
+
+**Security notes:**
+
+- The gateway terminates TLS, so it sees every request and response in plaintext. Run it on a machine you trust. The hop from the gateway to your machine is encrypted end to end by HyperDHT.
+- A URL is public. Anyone who has it can reach your port unless you set `--auth`. The id is hard to guess, but URLs leak through browser history, referrers and chat logs.
+- Use a wildcard certificate. A certificate per host publishes every tunnel hostname in Certificate Transparency logs.
+- Only the gateway can open a stream to an exposing machine. `hole expose` firewalls every other HyperDHT key.
+- Registering a tunnel needs the gateway's token unless the gateway runs with `--open`.
 
 ### Manual pairing — copy the key
 
@@ -366,6 +429,8 @@ If `doctor` passes and `ping` returns a latency, everything is working. If `ping
 | `hole copy <src> <dest> [user]` | Copy files (`device:/path` for remote side) |
 | `hole tunnel <device> [service] [--port N]` | Expose a TCP service locally |
 | `hole proxy <device> [--port N] [--relay host:port]` | Local SOCKS5 proxy reaching any service on a remote network |
+| `hole expose <port> [--gateway G] [--token T] [--auth user:pass] [--rewrite-host]` | Give a local port a public URL through a gateway |
+| `hole gateway --domain D [--port N] [--bind IP] [--tls-cert C --tls-key K] [--token T \| --open]` | Run the public HTTP edge for `hole expose` |
 | `hole relay --host <ip> [--port N]` | Run a relay server |
 | `hole invite [--name N] [--relay R]` | Create a short-lived pairing invite |
 | `hole accept <code> [--relay R]` | Accept an invite and register the device |

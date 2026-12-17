@@ -9,9 +9,9 @@ npm install          # install deps (also runs postinstall to fix into-stream fo
 npm link             # put `hole` on PATH for local dev
 
 # Tests
-npm run test:unit    # unit tests: args parser, registry, identity
+npm run test:unit    # unit tests: args parser, registry, identity, socks5, tunnel-url
 npm run test:cli     # CLI smoke tests with isolated HOME dirs
-npm run test:e2e     # E2E: tunnel, invite/accept, ssh/exec/copy flows (needs OpenSSH in PATH)
+npm run test:e2e     # E2E: tunnel, invite/accept, ssh/exec/copy, share, proxy, gateway/expose
 npm test             # all three suites in sequence
 
 # Run a single test file
@@ -21,36 +21,52 @@ node --test test/unit/utils.test.js
 npm run build        # outputs to dist/hole-{platform}-{arch}[.exe]
 ```
 
-E2E tests skip SSH-related cases if `ssh`/`scp` are not in `PATH`. Each suite is run sequentially (not in parallel) to avoid flakiness.
+E2E tests skip SSH-related cases if `ssh`/`scp` are not in `PATH`. E2E files run one at a time to avoid flakiness. Each one is listed by name in the `test:e2e` script and in `.github/workflows/ci.yml`, so a new e2e file goes in both.
 
 ## Architecture
 
-**Entry point:** `hole.js` — monolithic CLI dispatcher. Parses args with the custom `parseArgs()` in `lib/utils.js` (no external deps), resolves `up`→`agent` and `tunnel`→`client` aliases, then dynamically `import()`s the relevant `lib/*.js` module.
+**Entry point:** `hole.js` is a monolithic CLI dispatcher. It parses args with the custom `parseArgs()` in `lib/utils.js` (no external deps), resolves the `up`→`agent` and `tunnel`→`client` aliases, validates flags (`portOrDie`, `relayOrNull`, `stringFlag`), then dynamically `import()`s the relevant `lib/*.js` module.
 
-**Transport:** All tunnels go over [HyperDHT](https://holepunch.to). Both sides connect to DHT; the server side calls `dht.createServer()`, the client calls `dht.connect(serverPublicKey)`. When direct hole-punching fails (CGNAT), a relay node (`lib/relay.js`) runs `DHT.bootstrapper()` on a VPS and both sides pass `{ bootstrap: [relay] }` to their DHT constructors.
+**Transport:** All tunnels go over [HyperDHT](https://holepunch.to). The server side calls `dht.createServer()` and the client calls `dht.connect(serverPublicKey)`. When direct hole-punching fails (CGNAT), a relay node (`lib/relay.js`) runs `DHT.bootstrapper()` on a VPS and both sides pass `{ bootstrap: [relay] }` to their DHT constructors.
+
+**Shutdown:** long-lived commands register cleanup with `onShutdown()` from `lib/utils.js`. It runs on SIGINT and SIGTERM, so `systemctl stop` still calls `dht.destroy()` and the process leaves the DHT cleanly. `ssh`/`exec`/`copy` instead forward signals to the spawned OpenSSH child.
 
 **Key data flow:**
 
-- `hole up` (`lib/agent.js`): loads/creates `~/.hole/keypair` (96-byte Ed25519, HyperDHT format), creates one DHT server per service. The SSH forward always uses the master keypair; additional `--forward` services each get a derived keypair via `crypto.createHash('sha256').update(masterSecretKey).update(':serviceName').digest()` → `DHT.keyPair(seed)`. With `--proxy` it also announces a dynamic `proxy` service (derived key) whose connections carry a `{host,port}\n` JSON header the agent dials on demand; targets are guarded by `isPrivateAddress()` unless `--proxy-allow-lan`. HyperDHT self-heals on network change / sleep-wake, so the agent only logs those events rather than rebuilding.
+- `hole up` (`lib/agent.js`): loads/creates `~/.hole/keypair` (96-byte Ed25519, HyperDHT format), creates one DHT server per service. The SSH forward always uses the master keypair. Each additional `--forward` service gets a derived keypair via `deriveServiceKeyPair()` in `lib/identity.js`: `sha256(masterSecretKey + ':' + serviceName)` → `DHT.keyPair(seed)`. With `--proxy` it also announces a dynamic `proxy` service (derived key) whose connections carry a `{host,port}\n` JSON header the agent dials on demand. `isPrivateAddress()` guards those targets unless `--proxy-allow-lan`. HyperDHT self-heals on network change and sleep/wake, so the agent only logs those events.
 
 - `hole tunnel/ssh/exec/copy` (`lib/client.js`): resolves device name → hex public key via `lib/registry.js`, then `openProxy()` starts a local TCP proxy on a free port that pipes each accepted connection through a DHT tunnel. `ssh`/`exec`/`copy` spawn the OS `ssh`/`scp` binary pointing at the local proxy port. `connectWithRetry()` retries transient DHT errors (`isRetryable()`) with exponential+jitter backoff (`backoffDelay()`).
 
 - `hole proxy` (`lib/proxy.js`): runs a local SOCKS5 server (parser in `lib/socks5.js`, CONNECT-only). Each CONNECT opens a DHT tunnel to a peer running `hole up --proxy`, sends the `{host,port}\n` header, and splices the sockets once the agent confirms. Reuses `resolveTarget`/`connectWithRetry`/`findFreePort` from `client.js`.
 
-- `hole invite/accept` (`lib/invite.js`): derives a temporary DHT keypair from the invite code string (via SHA-256). The inviting side listens on that keypair and sends a JSON payload; the accepting side connects, receives it, and calls `addDevice()`.
+- `hole gateway` (`lib/gateway.js`): the public HTTP(S) edge for `hole expose`, run on a VPS. Its DHT keypair is `deriveServiceKeyPair(master, 'gateway')`. On any Host that is not a tunnel label it serves `GET /.well-known/hole-gateway` → `{ key, domain, relay, tokenRequired }`. Exposers register over a DHT control connection with `{"v":1,"type":"register","port",...}\n` (validated by `parseRegister()`). The gateway checks the token, then computes the label `<tunnelId(conn.remotePublicKey)>-<port>` itself and never trusts a client-supplied id. The control connection stays open for the life of the tunnel. State is one `Map<label, Tunnel>`, written only by `register()` and `unregister()`. A re-registration of the same label replaces the old entry. Each HTTP request is routed by its Host header (`labelFromHost()`), checked against optional basic auth, and forwarded through the tunnel's keep-alive `http.Agent`. That agent's sockets are DHT streams wrapped by `asSocket()` in a real `Duplex`. Raw streamx streams ignore write callbacks, so without the wrapper the agent never pools and every request pays a DHT handshake. WebSocket upgrades get a fresh, unpooled DHT stream.
 
-- `hole relay` (`lib/relay.js`): just `DHT.bootstrapper(port, host)` — a UDP relay/bootstrap node.
+- `hole expose` (`lib/expose.js`): fetches the gateway's well-known JSON, derives a per-port keypair `deriveServiceKeyPair(master, 'expose:' + port)`, and listens on it with a `firewall` that rejects every key except the gateway's. Each accepted stream is piped to the local port. When nothing listens there, the exposer writes the 502 itself. It registers over a control connection from the same keypair (keepalive 5s) and reconnects forever with `backoffDelay()`. A refused registration is fatal. Pure helpers for both sides (base32 ids, Host parsing, hop-by-hop header filtering, forwarding headers, basic auth, register validation) live in `lib/tunnel-url.js`.
+
+- `hole invite/accept` (`lib/invite.js`): derives a temporary DHT keypair from the invite code string (via SHA-256). The inviting side listens on that keypair and sends a JSON payload. The accepting side connects, receives it, and calls `addDevice()`.
+
+- `hole share/receive` (`lib/share.js`): one-shot file transfer on a short code. The code seeds a DHT keypair the same way as invite, with a different prefix so the same string never collides. The sender writes a `{filename,size}\n` header and the bytes to the first receiver, then exits.
+
+- `hole ping` (`lib/ping.js`): measures DHT connect latency to a device or key. `pingOne()` backs `hole list --ping`.
+
+- `hole doctor` (`lib/doctor.js`): checks config, the local SSH target, outbound TCP/UDP and DHT bootstrap, optionally through `--relay`.
+
+- `hole install-service` (`lib/installer.js`): installs `hole up` as a systemd unit (Linux), a LaunchAgent (macOS) or a scheduled task (Windows).
+
+- `hole relay` (`lib/relay.js`): just `DHT.bootstrapper(port, host)`, a UDP relay/bootstrap node.
 
 - `hole dashboard` (`lib/dashboard.js`): HTTP + WebSocket server (default :4321). Uses `openProxy()` from `client.js` for tunnels and `node-pty` (optional) for web SSH terminals. Tunnel state persists across restarts in `~/.hole/tunnels.json`.
 
-**State storage** (`lib/registry.js`):
-- `~/.hole/keypair` — 96-byte binary (32 public + 64 secret), mode 0600
-- `~/.hole/devices.json` — device registry: `{ name: { key, host, relay, user, identity, tags, services, addedAt, lastSeen } }`
-- `~/.hole/acl.json` — ACL: `{ name: hex-key }` map; empty = all clients allowed
-- `~/.hole/audit.log` — JSONL of connect/close events
-- `~/.hole/dashboard-token` — one-time auth token for dashboard
-- `~/.hole/tunnels.json` — persisted tunnel state for dashboard
+**State storage** (`lib/registry.js`, `holeDir()`):
+- `~/.hole/keypair`: 96-byte binary (32 public + 64 secret), mode 0600
+- `~/.hole/devices.json`: device registry `{ name: { key, host, relay, user, identity, tags, services, metrics, addedAt, lastSeen } }`
+- `~/.hole/acl.json`: ACL `{ name: hex-key }` map. Empty means all clients are allowed. Applies to `hole up` only, not to `hole expose`.
+- `~/.hole/audit.log`: JSONL of connect/close events
+- `~/.hole/dashboard-token`: auth token for the dashboard
+- `~/.hole/tunnels.json`: persisted tunnel state for the dashboard
+- `~/.hole/gateway.json`: `{ gateway, token }` that `hole expose` saves after a successful registration, mode 0600. Flags beat `HOLE_GATEWAY`/`HOLE_GATEWAY_TOKEN`, which beat this file.
+- `~/.hole/gateway-token`: the registration token `hole gateway` generates on first start, mode 0600
 
-**Testing helpers** (`test/helpers.js`): `makeTempHome()` creates an isolated `~/.hole` per test process via `HOME=<tmpdir>`. `spawnHole()` / `runHoleAsync()` spawn `node hole.js` with that HOME. `waitForOutput()` polls stdout/stderr for a regex pattern. All long-lived processes (`hole up`, relay) are tracked and stopped in `after()` hooks via `stopProcess()` (SIGINT, then SIGKILL after 2.5s).
+**Testing helpers** (`test/helpers.js`): `makeTempHome()` creates an isolated `~/.hole` per test process via `HOME=<tmpdir>`. `spawnHole()` / `runHoleAsync()` spawn `node hole.js` with that HOME. `waitForOutput()` polls stdout/stderr for a regex pattern. Tests stop every long-lived process (`hole up`, relay, gateway, expose) in `finally`/`after()` via `stopProcess()` (SIGINT, then SIGKILL after 2.5s). `test/e2e/expose.test.js` runs a local relay, a gateway and two exposers against local origin servers. It asserts on real HTTP and WebSocket traffic, the exposer firewall, a gateway restart, and SIGTERM/SIGKILL of an exposer. `test/unit/tunnel-url.test.js` covers the pure helpers.
 
-**Build pipeline** (`scripts/build.js`): esbuild bundles to `dist/bundle.cjs` (sodium-native and udx-native left as external native requires), then `@yao-pkg/pkg` wraps it into five platform binaries. Node 22 is required for packaging (`.nvmrc`); Node ≥18 works for running from source.
+**Build pipeline** (`scripts/build.js`): esbuild bundles to `dist/bundle.cjs` (sodium-native and udx-native left as external native requires), then `@yao-pkg/pkg` wraps it into five platform binaries. Node 22 is required for packaging (`.nvmrc`). Node ≥18 works for running from source.
