@@ -123,15 +123,28 @@ test('the commands work when the remote login shell is bash', { skip: !fs.exists
   }
 })
 
-test('the first entry on an open machine needs a confirmation unless it lists the dashboard itself', async () => {
+test('an edit that takes the dashboard\'s own SSH access away needs a confirmation', async () => {
   const m = machine()
+  const self = { selfKey: A }
+  const asks = (e) => e.status === 409 && e.confirm === true && e.message.includes(A)
   try {
-    await assert.rejects(addRemoteAclEntry(m.run, 'pc', 'desktop', B, { selfKey: A }), (e) => e.status === 409 && e.confirm === true && e.message.includes(A))
+    await assert.rejects(addRemoteAclEntry(m.run, 'pc', 'desktop', B, self), asks, 'the first entry on an open machine, not the dashboard')
     assert.equal(fs.existsSync(m.file), false)
-    await addRemoteAclEntry(m.run, 'pc', 'me', A, { selfKey: A })
-    await addRemoteAclEntry(m.run, 'pc', 'desktop', B, { selfKey: A })
+
+    m.write({ 'paired-aaaaaaaa': { key: A, services: ['proxy'] } })
+    await assert.rejects(addRemoteAclEntry(m.run, 'pc', 'desktop', B, self), asks, 'a browse-only entry for the dashboard does not give it SSH')
+
     fs.rmSync(m.file)
-    await addRemoteAclEntry(m.run, 'pc', 'desktop', B, { selfKey: A, force: true })
+    await addRemoteAclEntry(m.run, 'pc', 'me', A, self)
+    await addRemoteAclEntry(m.run, 'pc', 'desktop', B, self)
+    await assert.rejects(addRemoteAclEntry(m.run, 'pc', 'me', C, self), asks, 'overwriting the dashboard\'s own entry on a closed machine')
+    await assert.rejects(removeRemoteAclEntry(m.run, 'pc', 'me', self), asks, 'removing the dashboard\'s own entry on a closed machine')
+    await removeRemoteAclEntry(m.run, 'pc', 'desktop', self)
+    assert.deepEqual(JSON.parse(m.read()), { me: A })
+
+    await removeRemoteAclEntry(m.run, 'pc', 'me', self)
+    assert.deepEqual(JSON.parse(m.read()), {}, 'removing the last entry reopens the machine: the dashboard keeps access')
+    await addRemoteAclEntry(m.run, 'pc', 'desktop', B, { ...self, force: true })
     assert.deepEqual(JSON.parse(m.read()), { desktop: B })
   } finally {
     m.done()
