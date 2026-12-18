@@ -10,6 +10,8 @@ hole ssh/tunnel ──[HyperDHT]── hole up
 hole ssh/tunnel ──[relay]──── hole up
 ```
 
+**Fixed in 0.8.1:** the [dashboard's ACL tab](#web-dashboard) now follows the same rules as `hole acl` on the other machine. It used to rewrite that machine's `acl.json` directly: a corrupt file read as empty and the next edit replaced it with one that let any client in, and a removal could leave guests on an open machine. It now refuses a corrupt file, never overwrites a change made there since it read the file, and asks before an edit that would cut off its own SSH access. The dashboard also no longer crashes on a malformed address, and its automated ssh calls ignore agent forwarding, shared connections and jump hosts from your ssh config. Only the machine running `hole dashboard` needs the update.
+
 **New in 0.8.0:** [`hole mount`](#a-remote-folder-as-a-local-folder-hole-mount) shows a folder of another machine as a local one, and [access can expire](#acls): `hole invite --for 2h --service web` or `hole acl add <name> <key> --for 2h`. Upgrade notes:
 
 - Upgrade the machine that runs `hole up` first, and restart it. A 0.7.0 agent does not understand a timed entry: it ignores the expiry or refuses every client.
