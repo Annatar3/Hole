@@ -183,3 +183,107 @@ test('hole acl add --service stores a service-limited entry', async () => {
     removeTempHome(home)
   }
 })
+
+test('timed ACL entries admit until they expire and never close or lock a machine', async () => {
+  const { aclGrantEnd, aclCheck, aclIsOpen, aclHasProxyClient } = await import('../../lib/acl.js')
+  const owner = Buffer.alloc(32, 1)
+  const guest = Buffer.alloc(32, 2)
+  const now = 1_000_000
+  const acl = {
+    laptop: owner.toString('hex'),
+    friend: { key: guest.toString('hex'), services: ['web'], expires: now + 5000 }
+  }
+  assert.equal(aclGrantEnd(acl, owner, 'ssh', { now }), Infinity)
+  assert.equal(aclGrantEnd(acl, guest, 'web', { now }), now + 5000)
+  assert.equal(aclGrantEnd(acl, guest, 'ssh', { now }), false, 'a guest for web gets nothing else')
+  assert.equal(aclGrantEnd(acl, guest, 'web', { now: now + 5000 }), false, 'access ends at the expiry, not after it')
+  assert.equal(aclGrantEnd(acl, owner, 'web', { now: now + 9999 }), Infinity)
+
+  const guestOnly = { friend: { key: guest.toString('hex'), expires: now + 5000 } }
+  assert.equal(aclIsOpen(guestOnly), true, 'a timed entry alone must not close the machine')
+  assert.equal(aclCheck(guestOnly, owner, 'ssh', { now: now + 9999 }), true, 'the owner is not locked out once the guest expires')
+  assert.equal(aclCheck(guestOnly, owner, 'proxy', { closedWhenEmpty: true, now }), false)
+  assert.equal(aclHasProxyClient(guestOnly, now), true)
+  assert.equal(aclHasProxyClient(guestOnly, now + 5000), false)
+  const lapsed = { old: { key: guest.toString('hex'), services: ['proxy'], expires: now - 1 } }
+  assert.equal(aclCheck(lapsed, owner, 'proxy', { now }), true, 'an expired entry does not keep an open exit closed')
+  assert.equal(aclCheck(lapsed, owner, 'proxy', { closedWhenEmpty: true, now }), false)
+  const timedExit = { g: { key: guest.toString('hex'), services: ['proxy'], expires: now + 5000 } }
+  assert.equal(aclCheck(timedExit, owner, 'proxy', { now }), true, 'a timed guest does not close an exit started with --proxy-open')
+  assert.equal(aclCheck(timedExit, owner, 'proxy', { closedWhenEmpty: true, now }), false)
+  assert.equal(aclCheck(timedExit, guest, 'proxy', { closedWhenEmpty: true, now }), true)
+  assert.equal(aclCheck({ ...timedExit, pc: owner.toString('hex') }, Buffer.alloc(32, 9), 'proxy', { now }), false)
+})
+
+test('limited access is refused on an open machine and expired entries are pruned', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hole-acl-'))
+  const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
+  process.env.HOME = home
+  process.env.USERPROFILE = home
+  try {
+    const { aclAdd, aclGrant, aclList, aclRemove, assertCanGrant } = await import('../../lib/acl.js')
+    const a = 'a'.repeat(64)
+    const b = 'b'.repeat(64)
+    const later = Date.now() + 60000
+    assert.throws(() => aclAdd('friend', b, [], later), /lists its own devices/)
+    assert.throws(() => assertCanGrant(['web']), /lists its own devices/, 'a per-service guest on an open machine would lock the owner out')
+    assert.throws(() => aclGrant(Buffer.from(b, 'hex'), { services: ['web'] }), /lists its own devices/)
+    assert.equal(Object.keys(aclList()).length, 0, 'a refused grant writes nothing')
+    aclAdd('exit-guest', b, ['proxy'], later)
+    assert.equal(aclList()['exit-guest'].expires, later, 'timed browse-through is fine: the exit is closed by default')
+
+    aclAdd('laptop', a)
+    aclAdd('old', b, ['web'], Date.now() - 1)
+    assert.equal(aclGrant(Buffer.from(b, 'hex'), { services: ['web'], expires: later }), 'guest-bbbbbbbb')
+    const acl = aclList()
+    assert.equal('old' in acl, false, 'an expired entry goes when the ACL is next written')
+    assert.deepEqual(acl['guest-bbbbbbbb'], { key: b, services: ['web'], expires: later })
+    assert.equal(acl.laptop, a)
+
+    const before = fs.readFileSync(path.join(home, '.hole', 'acl.json'), 'utf8')
+    assert.throws(() => aclAdd('laptop', a, [], later), /lists its own devices/, 'a timed entry must not replace the last permanent one and open the machine')
+    assert.equal(fs.readFileSync(path.join(home, '.hole', 'acl.json'), 'utf8'), before)
+
+    assert.throws(() => aclAdd('laptop', a, ['proxy']), /last permanent device/, 'narrowing the last permanent device must not silently open the machine')
+    assert.equal(fs.readFileSync(path.join(home, '.hole', 'acl.json'), 'utf8'), before)
+    assert.throws(() => assertCanGrant(['web site']), /Invalid service name/)
+    assert.throws(() => assertCanGrant([true]), /Invalid service name/)
+
+    assert.equal(aclGrant(Buffer.from(b, 'hex'), { services: ['ssh'], expires: later + 1 }), 'guest-bbbbbbbb', 'a new grant replaces the same key\'s earlier timed entries')
+    assert.deepEqual(Object.keys(aclList()).sort(), ['guest-bbbbbbbb', 'laptop'])
+    assert.deepEqual(aclList()['guest-bbbbbbbb'].services, ['ssh'])
+    aclAdd('exit-guest', b, ['proxy'], later)
+
+    const { aclAllowProxy } = await import('../../lib/acl.js')
+    assert.equal(aclAllowProxy(Buffer.from(b, 'hex')), 'paired-bbbbbbbb', 'a timed guest entry is not a lasting right to browse through')
+    assert.equal(aclAllowProxy(Buffer.from(b, 'hex')), null)
+    assert.equal(aclAllowProxy(Buffer.from(a, 'hex')), null, 'a permanent full entry already covers the proxy')
+
+    assert.deepEqual(aclRemove('laptop'), ['guest-bbbbbbbb'], 'guests go with the last permanent device: their limits no longer hold')
+    assert.deepEqual(Object.keys(aclList()).sort(), ['exit-guest', 'paired-bbbbbbbb'])
+    assert.equal(aclRemove('nobody'), null)
+    assert.deepEqual(fs.readdirSync(path.join(home, '.hole')).filter(f => f.includes('.tmp')), [], 'no temp file is left beside the ACL')
+
+    fs.writeFileSync(path.join(home, '.hole', 'acl.json'), JSON.stringify({ x: { key: a } }))
+    assert.throws(() => aclList(), /not a valid ACL/)
+    fs.writeFileSync(path.join(home, '.hole', 'acl.json'), JSON.stringify({ x: { key: a, expires: 'soon' } }))
+    assert.throws(() => aclList(), /not a valid ACL/)
+  } finally {
+    for (const [k, v] of Object.entries(previous)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('parseDuration accepts minutes, hours and days within bounds', async () => {
+  const { parseDuration, formatRemaining } = await import('../../lib/utils.js')
+  assert.equal(parseDuration('30m'), 30 * 60e3)
+  assert.equal(parseDuration('2H'), 2 * 3600e3)
+  assert.equal(parseDuration('7d'), 7 * 86400e3)
+  for (const bad of ['0m', '31d', '2', 'h', '2 h', '-1h', '1.5h', '99999d', '']) assert.throws(() => parseDuration(bad), /--for takes/)
+  assert.equal(formatRemaining(2 * 3600e3), '2h')
+  assert.equal(formatRemaining(90 * 60e3), '1h 30m')
+  assert.equal(formatRemaining(0), 'expired')
+})

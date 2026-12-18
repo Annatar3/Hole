@@ -35,6 +35,7 @@ hole ssh/tunnel ──[relay]──── hole up
 | `hole ssh` | One-command interactive SSH through the tunnel |
 | `hole exec` | Run a command remotely, get output, exit |
 | `hole copy` | `scp`-style file transfer over P2P |
+| `hole mount` | A remote folder as a local folder (needs `sshfs`) |
 | `hole tunnel` | Expose any TCP service (RDP, HTTP, DB…) locally |
 | `hole vpn` | Browse through another machine, yours or a friend's: no VPN provider, one command each side |
 | `hole proxy` | Local SOCKS5 proxy that reaches any service on a remote network |
@@ -94,7 +95,7 @@ npm run test:e2e   # P2P stacks: invite, tunnel, share, proxy, gateway + expose,
 npm test           # all of the above
 ```
 
-E2E runs test files one at a time to avoid flakiness. Every spawned `hole` subprocess and the in-test relay are stopped when the test finishes. `hole exec`, `hole ssh`, and `hole copy` use OpenSSH against a tiny in-process SSH/SFTP server (`ssh2`), not your real `sshd`.
+E2E runs test files one at a time to avoid flakiness. Every spawned `hole` subprocess and the in-test relay are stopped when the test finishes. `hole exec`, `hole ssh`, and `hole copy` use OpenSSH against a tiny in-process SSH/SFTP server (`ssh2`), not your real `sshd`. The `hole mount` test starts its own `sshd` as your user on a loopback port, with throwaway keys, and mounts with `sshfs`; it is skipped where either is missing.
 
 If your machine has no `ssh`/`scp` binaries, those SSH-related E2E cases are skipped automatically.
 
@@ -259,6 +260,20 @@ VS Code Remote-SSH, JetBrains Gateway, Ansible and anything else that reads `~/.
 The command writes one marked section at the top of `~/.ssh/config` and leaves the rest of the file alone. Run it without `--install` to print the section instead. It is tested on Linux only.
 
 Each registered device gets its own `Host <name>.hole` block with its saved user and identity file. Its SSH host key is pinned to its Hole key, so a device that starts answering with a different host key is refused. Only registered names work: there is no `*.hole` wildcard, so a hostname from an untrusted source (a git submodule URL, for example) never reaches a shell. Once installed, the section follows your device list: `hole add`, `hole accept` and `hole remove` update it. Under the hood ssh runs `hole connect <name>`, which carries one tunnel over stdin and stdout.
+
+### A remote folder as a local folder: hole mount
+
+```bash
+hole mount my-server              # its home folder, at ~/hole/my-server
+hole mount my-server:/var/www     # another folder
+hole mount my-server:projects ~/work
+hole mount                        # what is mounted
+hole unmount my-server
+```
+
+The folder behaves like a local one: open it in your file manager or editor, and changes are written to the other machine. It needs `sshfs` on your machine (Debian/Ubuntu: `sudo apt install sshfs`) and no root. It logs in over SSH like `hole ssh` does, with the device's saved user and identity file, and reconnects after a drop.
+
+Hole refuses to mount over a folder that has files in it. The mount stays after the command returns, until `hole unmount` or a reboot. It is not in the 0.7.0 binaries, is tested on Linux only, and is not available on Windows.
 
 ### Share a port with a friend: hole expose + hole open
 
@@ -473,7 +488,20 @@ Limit a key to some services with `--service` (repeatable). A friend can then re
 hole acl add friend <their-key> --service web
 ```
 
-Changes apply to new connections without restarting `hole up`. An empty ACL means open mode: any key is accepted, except for `--proxy`, which then refuses everyone unless started with `--proxy-open`.
+Give access that ends by itself with `--for` (`30m`, `2h`, `7d`; one minute to 30 days):
+
+```bash
+hole acl add friend <their-key> --service web --for 2h
+hole invite --for 2h --service web     # the device that accepts gets exactly that
+```
+
+With `hole invite`, the time counts from the moment the other device pairs. When it runs out, new connections are refused and open ones are closed within a few seconds. The same goes for `hole acl remove`. One exception: a session that was opened while the machine was still open, by a key that was never listed, stays until it disconnects, so you cannot cut off your own session by adding the first device. `hole up` logs each such session. `hole acl list` shows the time left.
+
+`--for`, and `--service` on `hole invite`, are not in the 0.7.0 binaries. Restart `hole up` on the new version before you add a timed entry: a 0.7.0 agent does not understand it and either ignores the expiry or refuses every client.
+
+Limited access only means something on a machine that lists its own devices. On an open machine anyone with the key can connect anyway, so `--for` and `hole invite --service` are refused there until you add your devices with `hole acl add <name> <key>`. A timed entry never closes a machine by itself, so a guest whose time ran out cannot leave you locked out. If you remove the last permanent device, the machine is open again and Hole removes the guest entries with it and says so. Inviting the same guest again replaces its earlier timed access.
+
+Changes apply to new connections without restarting `hole up`. With no permanent entry the machine is in open mode: any key is accepted, except for `--proxy`, which then refuses everyone unless started with `--proxy-open`.
 
 Entries that grant only the `proxy` service (what `hole vpn` pairing creates) are separate from the rest: they let that device browse through this machine and do not close SSH or the forwards to anyone else. As soon as you list a device for anything else, only listed devices can reach SSH and the forwards.
 
@@ -527,6 +555,8 @@ If `doctor` passes and `ping` returns a latency, everything is working. If `ping
 | `hole ssh <device> [user] [-- extra-ssh-args]` | Open an interactive SSH session |
 | `hole exec <device> <user> -- <cmd>` | Run a command, capture output, exit |
 | `hole copy <src> <dest> [user]` | Copy files (`device:/path` for remote side) |
+| `hole mount <device>[:path] [dir]` | Mount a remote folder at `~/hole/<device>` or `dir`; with no arguments, list mounts |
+| `hole unmount <device\|dir>` | Unmount it |
 | `hole tunnel <device> [service] [--port N]` | Expose a TCP service locally |
 | `hole vpn [device\|code\|off]` | Browse through a paired machine; sets and restores the system proxy on GNOME |
 | `hole proxy <device> [--port N] [--relay host:port]` | Local SOCKS5 proxy reaching any service on a remote network |

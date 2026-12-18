@@ -2,9 +2,9 @@
 /**
  * Hole — P2P service access via HyperDHT. No port forwarding required.
  */
-import { parseArgs, die, normalizeRelayAddress, normalizePort } from './lib/utils.js'
+import { parseArgs, die, normalizeRelayAddress, normalizePort, parseDuration, formatRemaining } from './lib/utils.js'
 import { addDevice, removeDevice, listDevices, holeDir, keypairPath, loadRegistry } from './lib/registry.js'
-import { aclAdd, aclRemove, aclList } from './lib/acl.js'
+import { aclAdd, aclRemove, aclList, aclIsOpen } from './lib/acl.js'
 import { existsSync } from 'fs'
 
 const COMMAND_ALIASES = {
@@ -27,6 +27,7 @@ Usage:
   hole ssh <target> [user]     SSH over a Holepunch tunnel
   hole exec <target> <user>    Run a single command on a remote host (tunnel + ssh -c)
   hole copy <src> <dest>       Copy files to/from a remote host via scp
+  hole mount <device>[:path]   Show a remote folder as a local one, at ~/hole/<device> (hole unmount <device>)
   hole ping <target>           Check if a remote service is reachable (DHT latency)
   hole tunnel <target> [svc]   Open a local port to a remote service
   hole ssh-config              Print (or --install) SSH config so plain ssh/scp/git reach <name>.hole
@@ -36,7 +37,7 @@ Usage:
   hole open <code>             Open a port shared with \`hole expose\` on a local port
   hole gateway --domain <d>    Run the public HTTP edge for hole expose (on a VPS)
   hole relay --host <ip>       Start a relay node (for CGNAT / mobile hotspot)
-  hole invite                  Create a short-lived pairing invite
+  hole invite                  Create a short-lived pairing invite (--for 2h makes a guest whose access ends)
   hole accept <code>           Accept a pairing invite and add the device
   hole share <file>            Send a file via a short one-time code (no pre-registration)
   hole receive <code>          Receive a file from a \`hole share\` sender
@@ -54,7 +55,7 @@ Usage:
   hole dashboard               Open the web fleet dashboard (localhost:4321)
 
   hole acl list                List allowed client keys (empty = all allowed)
-  hole acl add <name> <key>    Allow a client key (--service <svc> limits it to that service, repeatable)
+  hole acl add <name> <key>    Allow a client key (--service <svc> limits it to that service, --for 2h to that long)
   hole acl remove <name>       Remove a client key from the ACL
 
   hole doctor                  Run network diagnostics (TCP, UDP, HyperDHT)
@@ -150,6 +151,8 @@ Options for invite:
   --relay   <host:port>        Use and include a custom relay node
   --user    <name>             Default SSH username to include in the invite
   --ttl     <seconds>          Invite lifetime (default: 600)
+  --for     <30m|2h|7d>        The device that accepts keeps its access only this long
+  --service <svc>              ...and only to this service (repeatable)
 
 Options for accept:
   --name    <name>             Override invited device name
@@ -274,6 +277,12 @@ function portOrDie (raw, label = '--port') {
 }
 
 // A flag given without a value parses as `true`, and a repeated one as an array.
+function serviceFlags () {
+  const list = flags.service === undefined ? [] : [].concat(flags.service)
+  if (list.some(s => typeof s !== 'string')) die('--service needs a service name, e.g. --service web')
+  return list
+}
+
 function stringFlag (name) {
   const value = flags[name]
   if (value === undefined) return null
@@ -489,6 +498,32 @@ async function main () {
     }
 
     // ── ssh-config ─────────────────────────────────────────────────────────
+    case 'mount': {
+      const { mount, listMounts, printable } = await import('./lib/mount.js')
+      if (!positional[0]) {
+        const mounted = listMounts()
+        if (!mounted.length) console.log('Nothing mounted. Usage: hole mount <device>[:path] [dir]')
+        for (const m of mounted) console.log(`${m.source.padEnd(32)} ${printable(m.dir)}`)
+        break
+      }
+      const ddash = process.argv.indexOf('--')
+      mount({
+        target:   positional[0],
+        dir:      positional[1] ?? null,
+        user:     stringFlag('user'),
+        identity: stringFlag('identity'),
+        extra:    ddash !== -1 ? process.argv.slice(ddash + 1) : []
+      })
+      break
+    }
+
+    case 'unmount': {
+      if (!positional[0]) die('Usage: hole unmount <device|dir>')
+      const { unmount } = await import('./lib/mount.js')
+      unmount(positional[0])
+      break
+    }
+
     case 'ssh-config': {
       const { renderSshConfig, installSshConfig } = await import('./lib/sshconfig.js')
       const devices = loadRegistry()
@@ -617,7 +652,9 @@ async function main () {
         name: flags.name ?? null,
         relay: relayOrNull(flags.relay),
         user: flags.user ?? null,
-        ttlMs: portOrDie(flags.ttl ?? '600', '--ttl') * 1000
+        ttlMs: portOrDie(flags.ttl ?? '600', '--ttl') * 1000,
+        services: serviceFlags(),
+        forMs: flags.for === undefined ? null : parseDuration(flags.for)
       })
       break
     }
@@ -714,7 +751,7 @@ _hole_completion() {
   COMPREPLY=()
   cur="\${COMP_WORDS[COMP_CWORD]}"
   prev="\${COMP_WORDS[COMP_CWORD-1]}"
-  opts="up ssh exec copy ping tunnel ssh-config vpn proxy expose open gateway relay invite accept share receive install-service uninstall-service list add remove status key whoami services audit dashboard acl doctor help completion"
+  opts="up ssh exec copy mount unmount ping tunnel ssh-config vpn proxy expose open gateway relay invite accept share receive install-service uninstall-service list add remove status key whoami services audit dashboard acl doctor help completion"
 
   case "\${prev}" in
     ssh|exec|copy|ping|tunnel|proxy|client|services|remove|add)
@@ -832,10 +869,11 @@ complete -F _hole_completion hole
           console.log(`\n${'NAME'.padEnd(20)} KEY`)
           console.log('─'.repeat(70))
           for (const [name, entry] of entries) {
-            const { key, services } = typeof entry === 'string' ? { key: entry } : entry
-            console.log(`${name.padEnd(20)} ${key}  ${services ? services.join(', ') : 'all services'}`)
+            const { key, services, expires } = typeof entry === 'string' ? { key: entry } : entry
+            console.log(`${name.padEnd(20)} ${key}  ${services ? services.join(', ') : 'all services'}${expires ? `  (${expires > Date.now() ? `${formatRemaining(expires - Date.now())} left` : 'expired'})` : ''}`)
           }
           console.log('')
+          if (aclIsOpen(acl)) console.log('No permanent device is listed: SSH and the forwards accept any client.\n')
         }
         break
       }
@@ -843,16 +881,23 @@ complete -F _hole_completion hole
       if (sub === 'add') {
         const [, name, key] = positional
         if (!name || !key) die('Usage: hole acl add <name> <64-char-key>')
-        const services = flags.service === undefined ? [] : [].concat(flags.service).map(String)
-        aclAdd(name, key, services)
-        console.log(`ACL: added "${name}" → ${key.slice(0, 16)}... (${services.length ? services.join(', ') : 'all services'})`)
+        const services = serviceFlags()
+        const forMs = flags.for === undefined ? null : parseDuration(flags.for)
+        aclAdd(name, key, services, forMs ? Date.now() + forMs : null)
+        console.log(`ACL: added "${name}" → ${key.slice(0, 16)}... (${services.length ? services.join(', ') : 'all services'}${forMs ? `, for ${formatRemaining(forMs)}` : ''})`)
         break
       }
 
       if (sub === 'remove') {
         const [, name] = positional
         if (!name) die('Usage: hole acl remove <name>')
-        aclRemove(name) ? console.log(`ACL: removed "${name}".`) : die(`"${name}" not in ACL.`)
+        const dropped = aclRemove(name)
+        if (!dropped) die(`"${name}" not in ACL.`)
+        console.log(`ACL: removed "${name}".`)
+        if (aclIsOpen(aclList())) {
+          console.log('No permanent device is listed now: SSH and the forwards accept any client.')
+          if (dropped.length) console.log(`Guest entries removed with it, since their limits no longer held: ${dropped.join(', ')}`)
+        }
         break
       }
 
