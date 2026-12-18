@@ -94,7 +94,7 @@
   <nav style="display:flex; align-items:center; justify-content:space-between; padding:32px 0;">
     <div style="font-family:'JetBrains Mono',monospace; font-size:1.4rem; font-weight:700; letter-spacing:-0.5px; color:#f4f5f2;">h<span style="display:inline-block; width:0.52em; height:0.52em; margin:0 0.01em; border-radius:50%; border:2.5px solid oklch(80% 0.17 155); box-shadow:0 0 10px oklch(80% 0.17 155 / 0.55); vertical-align:0.03em;"></span>le</div>
     <div style="display:flex; align-items:center; gap:24px;">
-      <span style="font-family:'JetBrains Mono',monospace; font-size:0.72rem; padding:4px 10px; border-radius:20px; border:1px solid oklch(80% 0.17 155 / 0.4); color:oklch(80% 0.17 155);">v0.7.0</span>
+      <span style="font-family:'JetBrains Mono',monospace; font-size:0.72rem; padding:4px 10px; border-radius:20px; border:1px solid oklch(80% 0.17 155 / 0.4); color:oklch(80% 0.17 155);">v0.8.0</span>
       <a href="https://github.com/Annatar3/Hole" style="color:#c7cbd1; text-decoration:none; font-size:0.9rem; font-weight:500;">GitHub</a>
     </div>
   </nav>
@@ -215,12 +215,16 @@
         <p style="margin-top:8px; font-size:0.9rem; color:#8a8f98; line-height:1.55;">Transfer files to or from a remote host over the P2P tunnel.</p>
       </div>
       <div class="cmd-card" style="background:#111318; border:1px solid #23262c; border-radius:10px; padding:20px 22px; transition:border-color 0.15s, transform 0.15s;">
+        <code style="font-family:'JetBrains Mono',monospace; font-size:0.95rem; font-weight:700; color:oklch(80% 0.17 155);">hole mount</code>
+        <p style="margin-top:8px; font-size:0.9rem; color:#8a8f98; line-height:1.55;">Open a folder of a remote machine as a local folder. No root, no server.</p>
+      </div>
+      <div class="cmd-card" style="background:#111318; border:1px solid #23262c; border-radius:10px; padding:20px 22px; transition:border-color 0.15s, transform 0.15s;">
         <code style="font-family:'JetBrains Mono',monospace; font-size:0.95rem; font-weight:700; color:oklch(80% 0.17 155);">hole share</code>
         <p style="margin-top:8px; font-size:0.9rem; color:#8a8f98; line-height:1.55;">Send a file to anyone with a short one-time code — no pre-registration, no SSH keys.</p>
       </div>
       <div class="cmd-card" style="background:#111318; border:1px solid #23262c; border-radius:10px; padding:20px 22px; transition:border-color 0.15s, transform 0.15s;">
         <code style="font-family:'JetBrains Mono',monospace; font-size:0.95rem; font-weight:700; color:oklch(80% 0.17 155);">hole invite</code>
-        <p style="margin-top:8px; font-size:0.9rem; color:#8a8f98; line-height:1.55;">Pair a new device with a short code. No need to copy a 64-character public key.</p>
+        <p style="margin-top:8px; font-size:0.9rem; color:#8a8f98; line-height:1.55;">Pair a new device with a short code. Add <code>--for 2h</code> and the guest's access ends by itself.</p>
       </div>
       <div class="cmd-card" style="background:#111318; border:1px solid #23262c; border-radius:10px; padding:20px 22px; transition:border-color 0.15s, transform 0.15s;">
         <code style="font-family:'JetBrains Mono',monospace; font-size:0.95rem; font-weight:700; color:oklch(80% 0.17 155);">hole relay</code>

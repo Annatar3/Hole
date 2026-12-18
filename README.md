@@ -10,6 +10,12 @@ hole ssh/tunnel ──[HyperDHT]── hole up
 hole ssh/tunnel ──[relay]──── hole up
 ```
 
+**New in 0.8.0:** [`hole mount`](#a-remote-folder-as-a-local-folder-hole-mount) shows a folder of another machine as a local one, and [access can expire](#acls): `hole invite --for 2h --service web` or `hole acl add <name> <key> --for 2h`. Upgrade notes:
+
+- Upgrade the machine that runs `hole up` first, and restart it. A 0.7.0 agent does not understand a timed entry: it ignores the expiry or refuses every client.
+- `hole acl remove` and an expiry now also close connections that are already open.
+- Replacing your last permanent ACL entry with a narrower one is refused, and removing it also removes the guest entries. Both used to leave the machine open to any client without saying so.
+
 **New in 0.7.0:** [`hole vpn`](#browse-through-another-machine--hole-vpn) browses through a paired machine with one command, and [`hole ssh-config`](#use-plain-ssh-scp-rsync-git-and-vs-code) makes plain `ssh my-server.hole` work. Upgrade notes:
 
 - `hole invite` / `hole accept` need 0.7.0 on both sides. The accepting side now proves it knows the code, and the inviting side lets it browse through that machine while `hole up --proxy` runs there.
@@ -273,7 +279,7 @@ hole unmount my-server
 
 The folder behaves like a local one: open it in your file manager or editor, and changes are written to the other machine. It needs `sshfs` on your machine (Debian/Ubuntu: `sudo apt install sshfs`) and no root. It logs in over SSH like `hole ssh` does, with the device's saved user and identity file, and reconnects after a drop.
 
-Hole refuses to mount over a folder that has files in it. The mount stays after the command returns, until `hole unmount` or a reboot. It is not in the 0.7.0 binaries, is tested on Linux only, and is not available on Windows.
+Hole refuses to mount over a folder that has files in it. The mount stays after the command returns, until `hole unmount` or a reboot. It is tested on Linux only and is not available on Windows.
 
 ### Share a port with a friend: hole expose + hole open
 
@@ -497,7 +503,7 @@ hole invite --for 2h --service web     # the device that accepts gets exactly th
 
 With `hole invite`, the time counts from the moment the other device pairs. When it runs out, new connections are refused and open ones are closed within a few seconds. The same goes for `hole acl remove`. One exception: a session that was opened while the machine was still open, by a key that was never listed, stays until it disconnects, so you cannot cut off your own session by adding the first device. `hole up` logs each such session. `hole acl list` shows the time left.
 
-`--for`, and `--service` on `hole invite`, are not in the 0.7.0 binaries. Restart `hole up` on the new version before you add a timed entry: a 0.7.0 agent does not understand it and either ignores the expiry or refuses every client.
+Timed entries need 0.8.0 on the machine that runs `hole up`. Restart it on the new version before you add one: a 0.7.0 agent does not understand it and either ignores the expiry or refuses every client.
 
 Limited access only means something on a machine that lists its own devices. On an open machine anyone with the key can connect anyway, so `--for` and `hole invite --service` are refused there until you add your devices with `hole acl add <name> <key>`. A timed entry never closes a machine by itself, so a guest whose time ran out cannot leave you locked out. If you remove the last permanent device, the machine is open again and Hole removes the guest entries with it and says so. Inviting the same guest again replaces its earlier timed access.
 
