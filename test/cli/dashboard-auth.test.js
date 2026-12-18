@@ -103,11 +103,14 @@ test('the dashboard ACL tab shows access, expiry and open mode, and its API refu
 
     const api = (method, p, b) => request(port, method, `/api/device-acl/${p}`, token, b)
     const unknown = await api('GET', 'nosuch')
-    assert.equal(unknown.status, 500)
+    assert.equal(unknown.status, 404)
     assert.match(JSON.parse(unknown.body).error, /Unknown device "nosuch"/)
     assert.equal((await api('POST', 'nosuch', '{not json')).status, 400)
     assert.equal((await api('POST', 'nosuch', JSON.stringify({ name: 'x' }))).status, 400)
     assert.equal((await api('DELETE', 'nosuch')).status, 400)
+    assert.equal((await api('POST', 'nosuch', 'null')).status, 400)
+    assert.equal((await api('GET', '%E0%A4%A')).status, 400, 'a malformed escape is a bad request')
+    assert.equal((await api('GET', 'nosuch')).status, 404, 'and the dashboard is still up after it')
   } finally {
     await stopProcess(dash)
     removeTempHome(home)

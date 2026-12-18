@@ -13,7 +13,7 @@ const C = 'c'.repeat(64)
 // Runs each command the way ssh would on the far side: through a shell, with
 // that machine's HOME. `before` runs ahead of the nth command, to simulate
 // something else changing the file between the read and the write.
-function machine (shell = 'sh') {
+function machine (shell = 'sh', { path: extraPath = null, mangle = (cmd) => cmd } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hole-remote-acl-'))
   const file = path.join(home, '.hole', 'acl.json')
   const calls = []
@@ -22,7 +22,8 @@ function machine (shell = 'sh') {
     calls.push(cmd)
     await before[calls.length]?.()
     return new Promise((resolve, reject) => {
-      execFile(shell, ['-c', cmd], { env: { ...process.env, HOME: home } }, (err, stdout, stderr) => {
+      const env = { ...process.env, HOME: home, ...(extraPath ? { PATH: `${extraPath}${path.delimiter}${process.env.PATH}` } : {}) }
+      execFile(shell, ['-c', mangle(cmd)], { env }, (err, stdout, stderr) => {
         err ? reject(new Error(stderr.trim() || `ssh failed with code ${err.code}`)) : resolve(stdout)
       })
     })
@@ -117,6 +118,71 @@ test('the commands work when the remote login shell is bash', { skip: !fs.exists
     await addRemoteAclEntry(m.run, 'pc', 'desktop', B)
     assert.deepEqual((await removeRemoteAclEntry(m.run, 'pc', 'desktop')).dropped, [])
     assert.deepEqual(JSON.parse(m.read()), { laptop: A })
+  } finally {
+    m.done()
+  }
+})
+
+test('the first entry on an open machine needs a confirmation unless it lists the dashboard itself', async () => {
+  const m = machine()
+  try {
+    await assert.rejects(addRemoteAclEntry(m.run, 'pc', 'desktop', B, { selfKey: A }), (e) => e.status === 409 && e.confirm === true && e.message.includes(A))
+    assert.equal(fs.existsSync(m.file), false)
+    await addRemoteAclEntry(m.run, 'pc', 'me', A, { selfKey: A })
+    await addRemoteAclEntry(m.run, 'pc', 'desktop', B, { selfKey: A })
+    fs.rmSync(m.file)
+    await addRemoteAclEntry(m.run, 'pc', 'desktop', B, { selfKey: A, force: true })
+    assert.deepEqual(JSON.parse(m.read()), { desktop: B })
+  } finally {
+    m.done()
+  }
+})
+
+test('expiry is judged by the remote machine\'s clock, not the dashboard\'s', async () => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'hole-remote-clock-'))
+  const dayAgo = Math.floor(Date.now() / 1000) - 86400
+  fs.writeFileSync(path.join(bin, 'date'), `#!/bin/sh\necho ${dayAgo}\n`, { mode: 0o755 })
+  const m = machine('sh', { path: bin })
+  try {
+    const guest = { key: B, services: ['web'], expires: Date.now() - 3600e3 }
+    m.write({ laptop: A, guest })
+    await addRemoteAclEntry(m.run, 'pc', 'desktop', C)
+    assert.deepEqual(JSON.parse(m.read()).guest, guest, 'still valid by the remote clock, so it stays')
+  } finally {
+    m.done()
+    fs.rmSync(bin, { recursive: true, force: true })
+  }
+  const real = machine()
+  try {
+    real.write({ laptop: A, guest: { key: B, services: ['web'], expires: Date.now() - 3600e3 } })
+    await addRemoteAclEntry(real.run, 'pc', 'desktop', C)
+    assert.equal('guest' in JSON.parse(real.read()), false, 'expired by the remote clock, so it is pruned')
+  } finally {
+    real.done()
+  }
+})
+
+test('an unsearchable ~/.hole is an error, not an empty ACL', { skip: process.getuid?.() === 0 && 'root ignores permissions' }, async () => {
+  const m = machine()
+  const dir = path.dirname(m.file)
+  try {
+    m.write({ laptop: A })
+    fs.chmodSync(dir, 0o000)
+    await assert.rejects(readRemoteAcl(m.run, 'pc'), /cannot read/)
+  } finally {
+    fs.chmodSync(dir, 0o700)
+    m.done()
+  }
+})
+
+test('content damaged on the way is never moved into place', async () => {
+  // As a login shell that strips double quotes from arguments would.
+  const m = machine('sh', { mangle: (cmd) => cmd.replace(/"laptop"/g, 'laptop') })
+  try {
+    m.write({ desktop: B })
+    await assert.rejects(addRemoteAclEntry(m.run, 'pc', 'laptop', A), /arrived damaged/)
+    assert.deepEqual(JSON.parse(m.read()), { desktop: B })
+    assert.deepEqual(m.leftovers(), [], 'the temp file is removed when the write fails')
   } finally {
     m.done()
   }

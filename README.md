@@ -470,7 +470,7 @@ The token is generated once and stored in `~/.hole/dashboard-token`. It's embedd
 - **Tunnels tab** — open / close local tunnel ports from the UI; tunnels survive dashboard restarts
 - **Exec tab** — run a shell command on the current device, all devices, or a tag-filtered subset; results shown per-device with timing
 - **Files tab** — browse and transfer files (15 s timeout per operation)
-- **ACL tab** — manage `~/.hole/acl.json` on the remote host directly from the browser
+- **ACL tab** — manage `~/.hole/acl.json` on the remote host from the browser, under the same rules as `hole acl` there. It shows each entry's services and time left, refuses a corrupt file instead of replacing it, and asks before listing the first device on an open machine, since from then on the dashboard itself can no longer reach that machine unless it is listed. It edits the file of the SSH login user, so it only takes effect if `hole up` runs as that same user.
 - **Audit tab** — recent connection events, exportable to CSV
 
 ---
