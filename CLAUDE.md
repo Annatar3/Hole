@@ -61,7 +61,7 @@ E2E tests skip SSH-related cases if `ssh`/`scp` are not in `PATH`. E2E files run
 
 - `hole relay` (`lib/relay.js`): just `DHT.bootstrapper(port, host)`, a UDP relay/bootstrap node.
 
-- `hole dashboard` (`lib/dashboard.js`): HTTP + WebSocket server (default :4321). Uses `openProxy()` from `client.js` for tunnels and `node-pty` (optional) for web SSH terminals. Tunnel state persists across restarts in `~/.hole/tunnels.json`.
+- `hole dashboard` (`lib/dashboard.js`): HTTP + WebSocket server (default :4321). Uses `openProxy()` from `client.js` for tunnels and `node-pty` (optional) for web SSH terminals. Tunnel state persists across restarts in `~/.hole/tunnels.json`. The ACL tab edits another machine's `acl.json` only through `lib/remote-acl.js`, which applies the same `withEntry()`/`withoutEntry()` rules from `lib/acl.js` as `hole acl`, refuses a corrupt remote file instead of replacing it, writes with temp file and rename, and replaces the file only if its remote `cksum` is unchanged since the read. Its commands run under `sh -c` and use POSIX tools only, and content outside a safe character set is never sent, because the remote login shell (fish, say) parses the command first. `test/unit/remote-acl.test.js` runs those commands through a local shell with a temporary HOME; `test/cli/dashboard-auth.test.js` loads the real page and runs the tab's render code in a `vm`.
 
 **State storage** (`lib/registry.js`, `holeDir()`):
 - `~/.hole/keypair`: 96-byte binary (32 public + 64 secret), mode 0600
