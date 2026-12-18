@@ -10,15 +10,15 @@ hole ssh/tunnel ──[HyperDHT]── hole up
 hole ssh/tunnel ──[relay]──── hole up
 ```
 
-**New in 0.6.0:** [`hole expose`](#share-a-port-with-a-friend-hole-expose--hole-open) shares a local port with one command: a one-time code your friend opens with `hole open`, or a public HTTPS URL through [your own `hole gateway`](#public-urls-hole-gateway--hole-expose). ACLs now work per service (`hole acl add friend <key> --service web`). This release is also a security release. Read the upgrade notes before updating:
+**New in 0.7.0:** [`hole vpn`](#browse-through-another-machine--hole-vpn) browses through a paired machine with one command, and [`hole ssh-config`](#use-plain-ssh-scp-rsync-git-and-vs-code) makes plain `ssh my-server.hole` work. Upgrade notes:
 
-- Invite and share codes are longer (`blue-river-cedar-moss-tide-4821`). Both machines must run 0.6.0 to pair or share.
-- `hole up --proxy` lets nobody through until a device is paired or listed (`hole vpn <code>`, `hole acl add`), unless you pass `--proxy-open`.
-
-Coming after 0.6.0 (in the source tree, not in the 0.6.0 binaries): `hole vpn` and `hole ssh-config`. Two things change with them:
-
-- `hole invite` / `hole accept` need the same version on both sides. The accepting side now proves it knows the code, and the inviting side lets it browse through that machine while `hole up --proxy` runs there.
+- `hole invite` / `hole accept` need 0.7.0 on both sides. The accepting side now proves it knows the code, and the inviting side lets it browse through that machine while `hole up --proxy` runs there.
+- `hole up --proxy` starts with nobody allowed and prints a one-time `hole vpn <code>`. Pass `--proxy-open` to let any client through.
 - An ACL entry that grants only `proxy` no longer closes SSH and the forwards to everyone else. If you relied on that, list a device for SSH too (`hole acl add <name> <key>`). `hole up` prints at startup whether SSH and the forwards are open.
+
+**New in 0.6.0:** [`hole expose`](#share-a-port-with-a-friend-hole-expose--hole-open) shares a local port with one command: a one-time code your friend opens with `hole open`, or a public HTTPS URL through [your own `hole gateway`](#public-urls-hole-gateway--hole-expose). ACLs work per service (`hole acl add friend <key> --service web`). It was also a security release:
+
+- Invite and share codes are longer (`blue-river-cedar-moss-tide-4821`).
 - `ssh` now pins each device's host key to its Hole key. The first connection after the upgrade records it again.
 - `hole receive` never overwrites an existing file.
 - Clients now identify themselves with the machine key (`hole key`). Earlier versions sent a random key, so an ACL entry never matched. If you relied on an ACL, it now does what it says.
@@ -256,7 +256,7 @@ git clone my-server.hole:repos/project.git
 
 VS Code Remote-SSH, JetBrains Gateway, Ansible and anything else that reads `~/.ssh/config` work the same way: use `my-server.hole` as the host.
 
-The command writes one marked section at the top of `~/.ssh/config` and leaves the rest of the file alone. Run it without `--install` to print the section instead. It is in the source tree now and ships in the release after 0.6.0; it is tested on Linux only.
+The command writes one marked section at the top of `~/.ssh/config` and leaves the rest of the file alone. Run it without `--install` to print the section instead. It is tested on Linux only.
 
 Each registered device gets its own `Host <name>.hole` block with its saved user and identity file. Its SSH host key is pinned to its Hole key, so a device that starts answering with a different host key is refused. Only registered names work: there is no `*.hole` wildcard, so a hostname from an untrusted source (a git submodule URL, for example) never reaches a shell. Once installed, the section follows your device list: `hole add`, `hole accept` and `hole remove` update it. Under the hood ssh runs `hole connect <name>`, which carries one tunnel over stdin and stdout.
 
